@@ -28,7 +28,7 @@ func TestChallengeCustodySurvivesHostileEnclosingFormatting(t *testing.T) {
 	}{challenge, key}
 	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X", "%d", "%f", "%p"} {
 		text := fmt.Sprintf(verb, wrapped)
-		for _, pattern := range []string{string(secret), hex.EncodeToString(secret), fmt.Sprint(secret)} {
+		for _, pattern := range []string{string(secret), hex.EncodeToString(secret), fmt.Sprint(secret)} { //nolint:staticcheck // QF1010: the byte-slice print form is one of the leaked representations under test.
 			if strings.Contains(text, pattern) {
 				t.Fatal("enclosing format disclosed secret")
 			}

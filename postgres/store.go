@@ -161,7 +161,8 @@ func (s *Store) execute(ctx context.Context, p *phase) (identity.CommitOutcome, 
 		p.challenge.Discard()
 		return identity.CommitOutcomeUnknown, translate(e)
 	}
-	defer p.coordinator.Abort(w, identity.UnavailableError{})
+	coordinator, work := p.coordinator, w
+	defer func() { _, _ = coordinator.Abort(work, identity.UnavailableError{}) }()
 	provisional, e := p.coordinator.ApplyFeature(ctx, w, p.command)
 	if e != nil {
 		result, e = p.coordinator.Abort(w, e)

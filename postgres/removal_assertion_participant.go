@@ -279,7 +279,7 @@ func (s *Store) RecoverRemovalAssertion(ctx context.Context, w kernel.RecoveryWo
 		return kernel.RecoveryUnknown, err
 	}
 	finish := f.Operation == removalAssertionOperation(true)
-	if f.Contributor != registrationDescriptor() || !(finish || f.Operation == removalAssertionOperation(false)) || b.ActorKind != authorization.SubjectUser || b.UserID == "" || string(b.ActorID) != string(b.UserID) || b.AnonymousFlowID != "" || !assertionLifecycle(&l, finish, false, true) {
+	if f.Contributor != registrationDescriptor() || !finish && f.Operation != removalAssertionOperation(false) || b.ActorKind != authorization.SubjectUser || b.UserID == "" || string(b.ActorID) != string(b.UserID) || b.AnonymousFlowID != "" || !assertionLifecycle(&l, finish, false, true) {
 		return kernel.RecoveryUnknown, webauthn.Denied{}
 	}
 	rows, err := w.Query(ctx, `SELECT 1 FROM webauthn.effects WHERE command_id=$1`, string(b.CommandID))
