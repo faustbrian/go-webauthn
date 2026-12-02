@@ -62,6 +62,11 @@ func nilStore(v Store) bool {
 	switch r.Kind() {
 	case reflect.Pointer, reflect.Map, reflect.Func, reflect.Interface, reflect.Slice, reflect.Chan:
 		return r.IsNil()
+	case reflect.Invalid, reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+		reflect.Float32, reflect.Float64, reflect.Complex64, reflect.Complex128, reflect.Array, reflect.String,
+		reflect.Struct, reflect.UnsafePointer:
+		// Other values need no handling here.
 	}
 	return false
 }
@@ -70,11 +75,16 @@ func safeID(s string) bool {
 		return false
 	}
 	for _, b := range []byte(s) {
-		if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_' || b == '.' || b == ':') {
+		if !identifierByte(b) {
 			return false
 		}
 	}
 	return true
+}
+
+// identifierByte reports whether b is an ASCII letter, digit, '-', '_', '.' or ':'.
+func identifierByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_' || b == '.' || b == ':'
 }
 func (s *service) validContext(c CeremonyContext) bool {
 	_, e := identity.ParseCommandID(string(c.CommandID))
@@ -316,7 +326,7 @@ func storeOutcome(c CeremonyContext, o identity.CommitOutcome, e error) error {
 	if o == identity.CommitOutcomeUnknown || o == identity.CommitOutcomeInProgress {
 		return UnknownCommit{CommandID: c.CommandID}
 	}
-	switch e.(type) {
+	switch e.(type) { //nolint:errorlint // only unwrapped domain errors pass through; anything else maps to a commit outcome.
 	case Denied, Invalid, Conflict, Replay:
 		return e
 	}

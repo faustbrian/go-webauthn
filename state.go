@@ -285,7 +285,7 @@ func challengeDigest(key [32]byte, r CeremonyRecord, challenge []byte) [32]byte 
 		binary.BigEndian.PutUint64(n[:], uint64(len(r.Intent.Algorithms)))
 		_, _ = h.Write(n[:])
 		for _, algorithm := range r.Intent.Algorithms {
-			binary.BigEndian.PutUint64(n[:], uint64(int64(algorithm)))
+			binary.BigEndian.PutUint64(n[:], uint64(int64(algorithm))) //nolint:gosec // G115: the digest deliberately encodes the two's-complement bit pattern of the algorithm.
 			_, _ = h.Write(n[:])
 		}
 	}

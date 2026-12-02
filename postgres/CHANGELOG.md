@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Ignore the deferred coordinator abort result explicitly, call the
+  enrollment phase's `generate` through its promoted method in both
+  `Generate` methods, and simplify a removal-assertion condition and the
+  signup flow character check, for the Golib lint floor. Behavior is
+  unchanged.
 - Accept explicitly selected, root-verified RS256 in the existing registration
   and assertion participant profiles. Exact original ordered policy, credential
   algorithm and final commit/recovery authority remain mandatory; legacy nil

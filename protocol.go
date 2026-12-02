@@ -143,12 +143,13 @@ func es256Key(m map[any]any) (*ecdsa.PublicKey, error) {
 	if !k || !a || !c || kty != 2 || alg != -7 || crv != 1 || !xok || !yok || len(x) != 32 || len(y) != 32 {
 		return nil, Invalid{Field: "cose_key"}
 	}
-	X, Y := new(big.Int).SetBytes(x), new(big.Int).SetBytes(y)
-	curve := elliptic.P256()
-	if !curve.IsOnCurve(X, Y) {
+	point := make([]byte, 0, 1+len(x)+len(y))
+	point = append(append(append(point, 4), x...), y...)
+	key, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point)
+	if err != nil {
 		return nil, Invalid{Field: "cose_point"}
 	}
-	return &ecdsa.PublicKey{Curve: curve, X: X, Y: Y}, nil
+	return key, nil
 }
 func registrationCredential(att, id []byte, r CeremonyRecord, clientExt map[string]json.RawMessage) (Credential, error) {
 	var c Credential

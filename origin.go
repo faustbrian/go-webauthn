@@ -26,7 +26,7 @@ func validDomain(s string) bool {
 			return false
 		}
 		for _, b := range []byte(label) {
-			if !(b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '-') {
+			if !domainLabelByte(b) {
 				return false
 			}
 		}
@@ -138,4 +138,9 @@ func validOrigin(origin, rpid string, local bool) bool {
 		return false
 	}
 	return host == rpid || strings.HasSuffix(host, "."+rpid)
+}
+
+// domainLabelByte reports whether b is a lowercase ASCII letter, digit or '-'.
+func domainLabelByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '-'
 }

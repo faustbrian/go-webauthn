@@ -338,7 +338,7 @@ func (p *EnrollmentAssertionCreation) Generate(ctx context.Context, now time.Tim
 	if p == nil {
 		return webauthn.Invalid{Field: "enrollment_generation"}
 	}
-	return p.enrollmentPhase.generate(ctx, now)
+	return p.generate(ctx, now)
 }
 
 // Generate creates original B registration entropy once without renewing the
@@ -347,7 +347,7 @@ func (p *EnrollmentAuthorization) Generate(ctx context.Context, now time.Time) e
 	if p == nil {
 		return webauthn.Invalid{Field: "enrollment_generation"}
 	}
-	return p.enrollmentPhase.generate(ctx, now)
+	return p.generate(ctx, now)
 }
 
 // AuthorizationExpiresAt returns only the genuine source assertion's original

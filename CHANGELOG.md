@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Parse ES256 COSE public keys with `ecdsa.ParseUncompressedPublicKey`
+  instead of the deprecated `IsOnCurve` and raw coordinates, and list every
+  `reflect.Kind` in the nil-store check, for the Golib lint floor. Accepted
+  and rejected keys are unchanged.
 - Add explicitly selected RS256 none-attestation registration and identified/
   discoverable assertions with COSE RSA exponent 65537, a bounded 2048..8192-bit
   modulus and PKCS#1 v1.5/SHA-256 signatures. Preserve existing nil/default

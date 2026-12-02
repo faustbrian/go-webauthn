@@ -15,7 +15,7 @@ func signupRegistrationContext(c webauthn.CeremonyContext, flow string) bool {
 		return false
 	}
 	for _, b := range []byte(flow) {
-		if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_' || b == '.' || b == ':') {
+		if !signupFlowByte(b) {
 			return false
 		}
 	}
@@ -96,4 +96,9 @@ func (p *phase) checkSignupCeremony(ctx context.Context, w kernel.Work, finish b
 		return webauthn.Denied{}
 	}
 	return rows.Err()
+}
+
+// signupFlowByte reports whether b is an ASCII letter, digit, '-', '_', '.' or ':'.
+func signupFlowByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_' || b == '.' || b == ':'
 }

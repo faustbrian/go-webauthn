@@ -45,7 +45,7 @@ func (r *cborReader) read(depth int) (any, error) {
 		}
 		return -1 - int64(n), nil
 	case 2, 3:
-		if n > uint64(len(r.wire)-r.offset) {
+		if n > uint64(len(r.wire)-r.offset) { //nolint:gosec // G115: offset never exceeds len(r.wire), so the remaining length is non-negative.
 			return nil, Invalid{Field: "cbor_length"}
 		}
 		v := r.wire[r.offset : r.offset+int(n)]
