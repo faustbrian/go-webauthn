@@ -126,7 +126,7 @@
         "documentation": true,
         "fuzz": false,
         "interoperability": false,
-        "lint": false,
+        "lint": true,
         "mutation": false,
         "race": false,
         "security": false,
@@ -185,7 +185,7 @@
         "known_good_compatibility_sets": [],
         "delivery": {"implementation":"in-progress","hardening":"in-progress","release":"blocked"}
       },
-      "gates": {"api_compatibility":false,"benchmarks":false,"conformance":false,"coverage":false,"documentation":true,"fuzz":false,"interoperability":false,"lint":false,"mutation":false,"race":false,"security":false,"tests":false}
+      "gates": {"api_compatibility":false,"benchmarks":false,"conformance":false,"coverage":false,"documentation":true,"fuzz":false,"interoperability":false,"lint":true,"mutation":false,"race":false,"security":false,"tests":false}
     }
   ]
 }
