@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Offer an optional concurrent index for passkey registration provenance,
+  including signup effects without a parent user ID.
+
 - Offer an optional concurrent index for standalone registration provenance.
   Preserve installed migration history and exclude passkey-owned effects.
 
