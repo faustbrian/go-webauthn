@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Require `golang.org/x/sys` and record its `go.sum` entries so the module
+  builds for linux/amd64 in readonly module mode, where `golang.org/x/crypto`
+  imports `golang.org/x/sys/cpu`. Behavior is unchanged.
+
 - Parse ES256 COSE public keys with `ecdsa.ParseUncompressedPublicKey`
   instead of the deprecated `IsOnCurve` and raw coordinates, and list every
   `reflect.Kind` in the nil-store check, for the Golib lint floor. Accepted
