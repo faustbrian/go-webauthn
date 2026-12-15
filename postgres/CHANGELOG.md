@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Offer an optional concurrent index for standalone registration provenance.
+  Preserve installed migration history and exclude passkey-owned effects.
+
 - Ignore the deferred coordinator abort result explicitly, call the
   enrollment phase's `generate` through its promoted method in both
   `Generate` methods, and simplify a removal-assertion condition and the
