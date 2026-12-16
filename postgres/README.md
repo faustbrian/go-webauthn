@@ -104,10 +104,22 @@ equal to that prospective ID. Append the participant's `Fields` as well; its
 domain-separated digest fixes the original flow and complete opaque protocol
 input. This is not authentication or permission to create an account.
 
+The identity kernel owns `identity.passkey.register-verify.signup-v1` as
+passkey-only account creation. Build that parent as the kernel's passkey
+registration: take its fields from `kernel.PasskeyRegistrationFields`, which
+supply `registration.user`, instead of adding that field yourself. Plan subject
+`credential` with the `identity.passkey.create_credential` lifecycle and audit
+event and a `kernel.PasskeyRegistrationPlan`, register an outbox contributor
+that implements `PersistPasskeyRegistration`, and create the account with
+`kernel.PasskeyRegistrationDomain.Apply` before participant `Apply`. The kernel
+refuses any other plan for this operation, so the verification reports
+`webauthn: unavailable`. Options keep the plain `registration.user` field.
+
 Options retain only the bounded protocol ceremony and parent effects, without
 creating an identity, stable user handle, credential or session. For verified
 registration, the native parent must create the actual active identity in the
-same Work before participant `Apply`. The participant consumes only the exact
+same Work before participant `Apply`, through the kernel's passkey registration
+described above. The participant consumes only the exact
 stored original flow/prospective ID and immutable root ceremony, promotes its
 pending association once to the existing FK-backed user association, and binds
 the RP-wide stable handle and credential. Final `Check` repeats the stored-flow,

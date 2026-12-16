@@ -38,6 +38,8 @@ type registrationOwner struct {
 	failApply, failCommit, foreign bool
 	signupFlow                     string
 	tamperSignup                   string
+	domain                         *kernel.PasskeyRegistrationDomain
+	signupIntent                   *kernel.PasskeyRegistrationIntent
 }
 
 func (*registrationOwner) Descriptor() kernel.ContributorDescriptor {
@@ -71,22 +73,26 @@ func (p *registrationOwner) ValidateFeatureCommand(c identity.Command, plan kern
 	}
 	return identity.InvalidInputError{Field: "test_transition"}
 }
+
+// PasskeyRegistration returns the prospective passkey-only account that the
+// kernel creates inside this signup finalization.
+func (p *registrationOwner) PasskeyRegistration(c identity.Command) (kernel.PasskeyRegistrationIntent, error) {
+	if c != p.command || p.signupIntent == nil {
+		return kernel.PasskeyRegistrationIntent{}, identity.InvalidInputError{Field: "test_passkey_registration"}
+	}
+	return *p.signupIntent, nil
+}
 func (p *registrationOwner) ApplyFeature(ctx context.Context, w kernel.Work, c identity.Command) (identity.FeatureReceipt, error) {
 	owner := p
 	if p.foreign {
 		owner = &registrationOwner{}
 	}
 	var err error
-	if p.signupFlow != "" && p.finalization != nil {
-		// This protocol-only consumer stands in for the parent-owned creation
-		// effect, not for the native identity creation API or signup authority.
-		spec, _ := c.Feature()
-		for _, field := range spec.Fields {
-			if field.Name == "registration.user" {
-				if _, err = w.Exec(ctx, `INSERT INTO identity.users(tenant_id,user_id,status,version) VALUES($1,$2,'active',1)`, string(spec.Binding.TenantID), field.Value.Text); err != nil {
-					return identity.FeatureReceipt{}, err
-				}
-			}
+	if p.signupIntent != nil {
+		// The kernel creates the prospective account in this same command; the
+		// protocol participant then fences on that actual active user.
+		if _, err = p.domain.Apply(ctx, w, owner, c); err != nil {
+			return identity.FeatureReceipt{}, err
 		}
 	}
 	if p.creation != nil {
@@ -165,6 +171,9 @@ func (s *registrationStore) coordinator(p *registrationOwner) (*kernel.Coordinat
 	if err != nil {
 		return nil, nil, err
 	}
+	if p.domain, err = kernel.NewPasskeyRegistrationDomain(directory); err != nil {
+		return nil, nil, err
+	}
 	coordinator, err := kernel.NewCoordinator(s.pool, r, s.config)
 	return coordinator, r, err
 }
@@ -175,7 +184,9 @@ func (s *registrationStore) execute(ctx context.Context, p *registrationOwner, s
 	if s.signupFlow != "" {
 		op = signupRegistrationOperation(p.finalization != nil)
 		b.SchemaID, b.UserID, b.AnonymousFlowID, b.ActorKind = op.SchemaID, "", s.signupFlow, authorization.SubjectServiceAccount
-		fields = append(fields, identity.FeatureField{Name: "registration.user", Value: identity.FeatureValue{Kind: identity.FeatureText, Text: string(scope.UserID)}})
+		if p.finalization == nil {
+			fields = append(fields, identity.FeatureField{Name: "registration.user", Value: identity.FeatureValue{Kind: identity.FeatureText, Text: string(scope.UserID)}})
+		}
 		p.signupFlow = s.signupFlow
 	}
 	// Both mutations remain valid root commands. Keep the real opaque protocol
@@ -207,6 +218,29 @@ func (s *registrationStore) execute(ctx context.Context, p *registrationOwner, s
 	case "actor-kind":
 		b.ActorKind = authorization.SubjectUser
 	}
+	subject, event := "passkey", op.OperationID
+	var registration *kernel.PasskeyRegistrationPlan
+	if s.signupFlow != "" && p.finalization != nil {
+		// Signup finalization is the kernel's passkey-only account creation:
+		// the same command creates the account, its passkey reference and the
+		// credential, so it carries the creation intent and its account event.
+		creation := b
+		creation.OperationID, creation.UserID, creation.AnonymousFlowID, creation.RecordID = "identity.user.create", scope.UserID, "", ""
+		creation.SchemaID, creation.SchemaVersion = "passkey-signup-account-v1", 1
+		intent := kernel.PasskeyRegistrationIntent{Creation: identity.CreateUserCommand{Binding: creation, Status: identity.StatusActive}, Credential: identity.CredentialRef{ID: identity.CredentialID(b.RecordID), TenantID: b.TenantID, UserID: scope.UserID, Owner: "passkey", Kind: identity.CredentialPasskey, Version: 1}}
+		account, err := kernel.PasskeyRegistrationFields(intent)
+		if err != nil {
+			return identity.CommandResult{}, err
+		}
+		digest, err := kernel.PasskeyRegistrationDigest(intent)
+		if err != nil {
+			return identity.CommandResult{}, err
+		}
+		fields = append(fields, account...)
+		p.signupIntent = &intent
+		subject, event = "credential", "identity.passkey.create_credential"
+		registration = &kernel.PasskeyRegistrationPlan{UserID: scope.UserID, CredentialID: intent.Credential.ID, CreationDigest: digest, CreationEventIndex: 1}
+	}
 	c, err := identity.NewFeatureCommand(identity.FeatureCommandSpec{Binding: b, Operation: op, Fields: fields})
 	if err != nil {
 		return identity.CommandResult{}, err
@@ -222,15 +256,15 @@ func (s *registrationStore) execute(ctx context.Context, p *registrationOwner, s
 	if s.signupFlow != "" {
 		actorKind = audit.ActorService
 	}
-	seed, err := builder.Build(audit.RecordInput{OccurredAt: time.Now().UTC().Truncate(time.Microsecond), Action: op.OperationID, Outcome: audit.OutcomeSucceeded, Actor: audit.ActorInput{Kind: actorKind, ID: string(b.ActorID)}, Subject: audit.SubjectInput{Type: "passkey", ID: b.RecordID}, Context: audit.ContextInput{TenantID: string(b.TenantID), CorrelationID: b.CorrelationID}, Policy: audit.PolicyMetadata{PolicyID: b.PolicyID, Version: "1"}, Changes: audit.ChangeSetInput{Redacted: true}, Attributes: map[string]string{"command.id": string(b.CommandID), "aggregate.type": "passkey", "aggregate.id": b.RecordID, "aggregate.before_version": "0", "aggregate.after_version": "1", "retention.class": "protected"}})
+	seed, err := builder.Build(audit.RecordInput{OccurredAt: time.Now().UTC().Truncate(time.Microsecond), Action: event, Outcome: audit.OutcomeSucceeded, Actor: audit.ActorInput{Kind: actorKind, ID: string(b.ActorID)}, Subject: audit.SubjectInput{Type: subject, ID: b.RecordID}, Context: audit.ContextInput{TenantID: string(b.TenantID), CorrelationID: b.CorrelationID}, Policy: audit.PolicyMetadata{PolicyID: b.PolicyID, Version: "1"}, Changes: audit.ChangeSetInput{Redacted: true}, Attributes: map[string]string{"command.id": string(b.CommandID), "aggregate.type": subject, "aggregate.id": b.RecordID, "aggregate.before_version": "0", "aggregate.after_version": "1", "retention.class": "protected"}})
 	if err != nil {
 		return identity.CommandResult{}, err
 	}
-	digest, err := kernel.FeatureAuditBindingDigest(b, op, "passkey", seed)
+	digest, err := kernel.FeatureAuditBindingDigest(b, op, subject, seed)
 	if err != nil {
 		return identity.CommandResult{}, err
 	}
-	plan, err := coordinator.PrepareCommandPlan(b, c, kernel.CommandPlan{Contributors: r.Descriptors(), SubjectType: "passkey", Feature: &kernel.FeatureRegistration{Contributor: p.Descriptor(), Operation: op}, Lifecycle: &kernel.LifecyclePlan{EventType: op.OperationID + ".v1", AfterVersion: 1}, Audits: []kernel.AuditPlan{{EventType: op.OperationID, SchemaVersion: 1, Required: true, RequiredRecordCount: 1, MaxRecordBytes: 16384, MaxAggregateBytes: 16384, RetentionPolicyVersion: 1, RetentionClass: "protected", BindingDigest: digest}}})
+	plan, err := coordinator.PrepareCommandPlan(b, c, kernel.CommandPlan{Contributors: r.Descriptors(), SubjectType: subject, Feature: &kernel.FeatureRegistration{Contributor: p.Descriptor(), Operation: op}, Lifecycle: &kernel.LifecyclePlan{EventType: lifecycleEvent(event, registration != nil), AfterVersion: 1}, PasskeyRegistration: registration, Audits: []kernel.AuditPlan{{EventType: event, SchemaVersion: 1, Required: true, RequiredRecordCount: 1, MaxRecordBytes: 16384, MaxAggregateBytes: 16384, RetentionPolicyVersion: 1, RetentionClass: "protected", BindingDigest: digest}}})
 	if err != nil {
 		return identity.CommandResult{}, err
 	}
@@ -299,6 +333,15 @@ func (s *registrationStore) CreateCeremony(ctx context.Context, c webauthn.Cerem
 	}
 	return record, challenge, result.Outcome, err
 }
+
+// lifecycleEvent keeps the native ".v1" event names and uses the kernel's
+// canonical credential creation event for passkey-only signup.
+func lifecycleEvent(event string, signup bool) string {
+	if signup {
+		return event
+	}
+	return event + ".v1"
+}
 func (s *registrationStore) FinalizeRegistration(ctx context.Context, t webauthn.RegistrationTransition) (webauthn.Credential, identity.CommitOutcome, error) {
 	p, err := s.Store.RegistrationFinalization(t)
 	if s.signupFlow != "" {
@@ -317,6 +360,30 @@ func (s *registrationStore) FinalizeRegistration(ctx context.Context, t webauthn
 	return credential, result.Outcome, err
 }
 
+// installPasskeySignupHistory adds the kernel's credential reference and
+// passkey-only signup history on top of the base fixture schema, as an
+// application that offers passkey signup installs it.
+func installPasskeySignupHistory(t *testing.T, ctx context.Context, pool *database.Pool) {
+	t.Helper()
+	base, err := (kernel.MigrationSource{}).Load(ctx)
+	if err != nil || len(base) == 0 {
+		t.Fatal("kernel base history", err)
+	}
+	installed := base[len(base)-1].Version()
+	signup := kernel.PasskeyRegistrationMigrationSource{Base: kernel.PasswordSignupAcceptanceMigrationSource{Base: kernel.PasswordRegistrationMigrationSource{Base: kernel.CredentialMigrationSource{Base: kernel.StatusMigrationSource{Base: kernel.MigrationSource{}, Version: installed + 1}, Version: installed + 2}, Version: installed + 3}, Version: installed + 4}, Version: installed + 5}
+	history, err := signup.Load(ctx)
+	if err != nil {
+		t.Fatal("passkey signup history", err)
+	}
+	for _, step := range history {
+		if step.Version() > installed {
+			if _, err = pool.Raw().Exec(ctx, step.UpSQL()); err != nil {
+				t.Fatal("passkey signup migration", step.Name(), err)
+			}
+		}
+	}
+}
+
 func TestSignupRegistrationParticipationPostgres(t *testing.T) {
 	testSignupRegistrationParticipationPostgres(t, participantProfile{})
 }
@@ -324,6 +391,7 @@ func TestSignupRegistrationParticipationPostgres(t *testing.T) {
 func testSignupRegistrationParticipationPostgres(t *testing.T, profile participantProfile) {
 	registrationResponse := profile.registration
 	ctx, pool, config, native := nativeFixture(t)
+	installPasskeySignupHistory(t, ctx, pool)
 	if _, err := pool.Raw().Exec(ctx, `CREATE TABLE participation_metadata(command_id text PRIMARY KEY)`); err != nil {
 		t.Fatal(err)
 	}
@@ -347,8 +415,10 @@ func testSignupRegistrationParticipationPostgres(t *testing.T, profile participa
 		if err := pool.Raw().QueryRow(ctx, `SELECT (SELECT count(*) FROM identity.users WHERE user_id='prospective-user'),(SELECT count(*) FROM webauthn.user_handles WHERE user_id='prospective-user'),(SELECT count(*) FROM webauthn.credentials WHERE user_id='prospective-user')`).Scan(&actual[0], &actual[1], &actual[2]); err != nil || actual != [3]int{users, handles, credentials} {
 			t.Fatal("unexpected committed signup state", actual, err)
 		}
+		// Finalization emits the credential creation and the kernel's
+		// user.created.v1 account event, so each credential adds two messages.
 		var protected [5]int
-		if err := pool.Raw().QueryRow(ctx, `SELECT (SELECT count(*) FROM webauthn.ceremonies),(SELECT count(*) FROM webauthn.effects),(SELECT count(*) FROM participation_metadata),(SELECT count(*) FROM audit.records WHERE outcome=$1),(SELECT count(*) FROM public.outbox_messages)`, int(audit.OutcomeSucceeded)).Scan(&protected[0], &protected[1], &protected[2], &protected[3], &protected[4]); err != nil || protected != [5]int{1, 1 + credentials, 1 + credentials, 1 + credentials, 1 + credentials} {
+		if err := pool.Raw().QueryRow(ctx, `SELECT (SELECT count(*) FROM webauthn.ceremonies),(SELECT count(*) FROM webauthn.effects),(SELECT count(*) FROM participation_metadata),(SELECT count(*) FROM audit.records WHERE outcome=$1),(SELECT count(*) FROM public.outbox_messages)`, int(audit.OutcomeSucceeded)).Scan(&protected[0], &protected[1], &protected[2], &protected[3], &protected[4]); err != nil || protected != [5]int{1, 1 + credentials, 1 + credentials, 1 + credentials, 1 + 2*credentials} {
 			t.Fatal("signup effects did not commit or roll back together", protected, err)
 		}
 	}
@@ -413,6 +483,7 @@ func testSignupRegistrationParticipationPostgres(t *testing.T, profile participa
 
 func TestSignupRegistrationUnknownPostgres(t *testing.T) {
 	ctx, pool, config, native := nativeFixture(t)
+	installPasskeySignupHistory(t, ctx, pool)
 	if _, err := pool.Raw().Exec(ctx, `CREATE TABLE participation_metadata(command_id text PRIMARY KEY)`); err != nil {
 		t.Fatal(err)
 	}

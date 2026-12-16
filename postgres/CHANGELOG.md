@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Document that signup registration finalization must use the identity
+  kernel's passkey registration, which now owns the
+  `identity.passkey.register-verify.signup-v1` operation. Behavior is
+  unchanged.
+
 - Stage portable standalone WebAuthn device metadata at the tracked
   subject cut. Preserve passkey ownership and exclude credentials, key
   material, relying-party details and usernames from the export.

@@ -29,6 +29,7 @@ func TestRemovalRemainingNativeProvenancePostgres(t *testing.T) {
 func testRemovalRemainingNativeProvenancePostgres(t *testing.T, selected participantProfile) {
 	registrationResponse, assertionResponse := selected.registration, selected.assertion
 	ctx, pool, config, native := nativeFixture(t)
+	installPasskeySignupHistory(t, ctx, pool)
 	if _, err := pool.Raw().Exec(ctx, `CREATE TABLE participation_metadata(command_id text PRIMARY KEY); CREATE TABLE assertion_participation_metadata(command_id text PRIMARY KEY)`); err != nil {
 		t.Fatal(err)
 	}
