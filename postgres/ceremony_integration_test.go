@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -77,10 +76,7 @@ func nativeFixture(t *testing.T) (context.Context, *database.Pool, kernel.Coordi
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	t.Cleanup(cancel)
-	dsn := os.Getenv("WEBAUTHN_TEST_DSN")
-	if dsn == "" {
-		t.Fatal("WEBAUTHN_TEST_DSN must identify an empty task-owned loopback PostgreSQL database")
-	}
+	dsn := webauthnpg.IntegrationDSN(t)
 	pool, e := database.New(ctx, database.Config{DSN: dsn, MaxConns: 8, SessionInit: func(ctx context.Context, c *pgx.Conn) error { _, e := c.Exec(ctx, `SET search_path=public`); return e }})
 	if e != nil {
 		t.Fatal("task PostgreSQL connection", e)

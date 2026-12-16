@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"testing"
 	"time"
 
@@ -22,10 +21,7 @@ import (
 func TestDiscoverablePopulatedMigrationPostgres(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	dsn := os.Getenv("WEBAUTHN_TEST_DSN")
-	if dsn == "" {
-		t.Fatal("WEBAUTHN_TEST_DSN requires an isolated empty task database")
-	}
+	dsn := webauthnpg.IntegrationDSN(t)
 	pool, e := database.New(ctx, database.Config{DSN: dsn, MaxConns: 2})
 	if e != nil {
 		t.Fatal(e)

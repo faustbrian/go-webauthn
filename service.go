@@ -326,8 +326,8 @@ func storeOutcome(c CeremonyContext, o identity.CommitOutcome, e error) error {
 	if o == identity.CommitOutcomeUnknown || o == identity.CommitOutcomeInProgress {
 		return UnknownCommit{CommandID: c.CommandID}
 	}
-	switch e.(type) { //nolint:errorlint // only unwrapped domain errors pass through; anything else maps to a commit outcome.
-	case Denied, Invalid, Conflict, Replay:
+	switch e.(type) {
+	case Denied, Invalid, Conflict, Replay: //glippy:ignore-line error-type-assertion -- only an unwrapped domain error from the store passes through; a wrapped one maps to a commit outcome by design.
 		return e
 	}
 	if o == identity.CommitOutcomeConflict {

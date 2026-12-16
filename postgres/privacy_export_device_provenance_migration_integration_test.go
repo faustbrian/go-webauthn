@@ -5,8 +5,6 @@ package postgres_test
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -33,9 +31,9 @@ const devicePasskeyProvenancePlanSQL = `SELECT e.after_credential->>'UserID',e.u
 func TestPrivacyDevicePasskeyProvenancePopulatedMigrationPostgres(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	config, err := pgx.ParseConfig(os.Getenv("WEBAUTHN_TEST_DSN"))
-	if err != nil || config == nil || config.Host != "127.0.0.1" || os.Getenv("WEBAUTHN_TEST_DATA_DIRECTORY") == "" {
-		t.Fatal("requires a task-owned loopback WEBAUTHN_TEST_DSN and WEBAUTHN_TEST_DATA_DIRECTORY")
+	config, err := pgx.ParseConfig(webauthnpg.IntegrationDSN(t))
+	if err != nil || config == nil || config.Host != "127.0.0.1" {
+		t.Fatal("requires a task-owned loopback PostgreSQL fixture")
 	}
 	config.RuntimeParams["lock_timeout"] = "5s"
 	config.RuntimeParams["statement_timeout"] = "0"
@@ -44,10 +42,6 @@ func TestPrivacyDevicePasskeyProvenancePopulatedMigrationPostgres(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer conn.Close(context.Background())
-	var directory string
-	if err := conn.QueryRow(ctx, "SHOW data_directory").Scan(&directory); err != nil || filepath.Clean(directory) != filepath.Clean(os.Getenv("WEBAUTHN_TEST_DATA_DIRECTORY")) {
-		t.Fatal("connection does not belong to the supplied disposable fixture", err)
-	}
 	for _, source := range []migrations.Source{identitypg.MigrationSource{}, webauthnpg.MigrationSource{}, webauthnpg.PrivacyDeviceRegistrationMigrationSource{Version: 7}} {
 		history, err := source.Load(ctx)
 		if err != nil {

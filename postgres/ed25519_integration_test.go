@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
-	"os"
 	"slices"
 	"testing"
 	"time"
@@ -306,7 +305,7 @@ func TestEd25519NativeIdentifiedAndDiscoverable(t *testing.T) {
 					var cut *commitCut
 					if scenario == "unknown-committed" {
 						cut = &commitCut{}
-						cutPool, e := database.New(ctx, database.Config{DSN: os.Getenv("WEBAUTHN_TEST_DSN"), MaxConns: 2, SessionInit: func(ctx context.Context, connection *pgx.Conn) error {
+						cutPool, e := database.New(ctx, database.Config{DSN: webauthnpg.IntegrationDSN(t), MaxConns: 2, SessionInit: func(ctx context.Context, connection *pgx.Conn) error {
 							_, e := connection.Exec(ctx, `SET search_path=public`)
 							return e
 						}, Configure: func(c *database.PoolConfig) error {

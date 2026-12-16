@@ -18,7 +18,7 @@ func TestPrivacyDeviceRegistrationMigrationAllocation(t *testing.T) {
 		}
 	}
 	source := webauthnpg.PrivacyDeviceRegistrationMigrationSource{Version: 7}
-	if history, err := source.Load(nil); err == nil || history != nil {
+	if history, err := source.Load(nil); err == nil || history != nil { //glippy:ignore-line nil-context -- this test checks that a nil context is rejected.
 		t.Fatal("nil context returned history")
 	}
 	ctx, cancel := context.WithCancel(context.Background())

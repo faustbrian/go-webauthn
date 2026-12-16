@@ -13,7 +13,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,7 +31,7 @@ import (
 func TestCommittedAcknowledgementLossPostgres(t *testing.T) {
 	ctx, primary, coordinator, _ := nativeFixture(t)
 	cut := &commitCut{}
-	pool, e := database.New(ctx, database.Config{DSN: os.Getenv("WEBAUTHN_TEST_DSN"), MaxConns: 2, SessionInit: func(ctx context.Context, c *pgx.Conn) error { _, e := c.Exec(ctx, `SET search_path=public`); return e }, Configure: func(c *database.PoolConfig) error {
+	pool, e := database.New(ctx, database.Config{DSN: webauthnpg.IntegrationDSN(t), MaxConns: 2, SessionInit: func(ctx context.Context, c *pgx.Conn) error { _, e := c.Exec(ctx, `SET search_path=public`); return e }, Configure: func(c *database.PoolConfig) error {
 		dial := c.ConnConfig.DialFunc
 		c.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 			connection, e := dial(ctx, network, address)
@@ -270,7 +269,7 @@ func TestDiscoverableAcknowledgementLossPostgres(t *testing.T) {
 		t.Fatal(e)
 	}
 	cut := &commitCut{}
-	pool, e := database.New(ctx, database.Config{DSN: os.Getenv("WEBAUTHN_TEST_DSN"), MaxConns: 2, SessionInit: func(ctx context.Context, c *pgx.Conn) error { _, e := c.Exec(ctx, `SET search_path=public`); return e }, Configure: func(c *database.PoolConfig) error {
+	pool, e := database.New(ctx, database.Config{DSN: webauthnpg.IntegrationDSN(t), MaxConns: 2, SessionInit: func(ctx context.Context, c *pgx.Conn) error { _, e := c.Exec(ctx, `SET search_path=public`); return e }, Configure: func(c *database.PoolConfig) error {
 		dial := c.ConnConfig.DialFunc
 		c.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 			connection, e := dial(ctx, network, address)

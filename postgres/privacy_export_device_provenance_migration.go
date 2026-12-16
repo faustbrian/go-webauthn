@@ -56,4 +56,5 @@ func (s PrivacyDevicePasskeyProvenanceMigrationSource) Load(ctx context.Context)
 // binding, so indexing effect.user_id would omit its real created subject.
 // C collation matches identity.directory_id's case-sensitive scope; command_id
 // preserves every original registration in a bounded deterministic subject range.
+// #nosec G101 -- SQL index text that names credential columns; it holds no credential.
 const privacyDevicePasskeyProvenanceIndexSQL = `CREATE INDEX CONCURRENTLY webauthn_passkey_registration_subjects ON webauthn.effects(tenant_id,((after_credential->>'UserID') COLLATE "C"),command_id) WHERE purpose='identity.passkey.register-verify';`

@@ -11,7 +11,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net"
-	"os"
 	"strconv"
 	"testing"
 	"time"
@@ -357,7 +356,7 @@ func TestRemovalParticipationPostgres(t *testing.T) {
 			t.Fatal("preloaded assertion did not reach finalization")
 		}
 		cut := &commitCut{}
-		cutPool, err := database.New(ctx, database.Config{DSN: os.Getenv("WEBAUTHN_TEST_DSN"), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
+		cutPool, err := database.New(ctx, database.Config{DSN: webauthnpg.IntegrationDSN(t), MaxConns: 2, Configure: func(c *database.PoolConfig) error {
 			dial := c.ConnConfig.DialFunc
 			c.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 				conn, err := dial(ctx, network, address)
