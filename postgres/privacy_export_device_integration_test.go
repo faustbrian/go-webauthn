@@ -13,8 +13,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"io/fs"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -255,9 +253,9 @@ func deviceProjectionDatabase(t *testing.T) (context.Context, *database.Pool, *S
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	t.Cleanup(cancel)
-	dsn := os.Getenv("WEBAUTHN_TEST_DSN")
+	dsn := IntegrationDSN(t)
 	config, err := pgx.ParseConfig(dsn)
-	if err != nil || config == nil || config.Host != "127.0.0.1" || os.Getenv("WEBAUTHN_TEST_DATA_DIRECTORY") == "" {
+	if err != nil || config == nil || config.Host != "127.0.0.1" {
 		t.Fatal("requires a task-owned loopback PostgreSQL fixture")
 	}
 	pool, err := database.New(ctx, database.Config{DSN: dsn, MaxConns: 4, SessionInit: func(ctx context.Context, c *pgx.Conn) error {
@@ -268,10 +266,6 @@ func deviceProjectionDatabase(t *testing.T) (context.Context, *database.Pool, *S
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = pool.Close(context.Background()) })
-	var directory string
-	if err := pool.Raw().QueryRow(ctx, "SHOW data_directory").Scan(&directory); err != nil || filepath.Clean(directory) != filepath.Clean(os.Getenv("WEBAUTHN_TEST_DATA_DIRECTORY")) {
-		t.Fatal("fixture does not belong to the supplied task directory", err)
-	}
 	for _, source := range []migrations.Source{
 		kernel.LifecyclePositionMigrationSource{Base: kernel.MigrationSource{}, Version: 100},
 		MigrationSource{}, PrivacyDeviceRegistrationMigrationSource{Version: 7}, PrivacyDevicePasskeyProvenanceMigrationSource{Version: 8},

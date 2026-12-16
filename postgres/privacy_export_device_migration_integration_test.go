@@ -6,8 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -35,9 +33,9 @@ const deviceRegistrationCandidatePlanSQL = `SELECT e.record_id,
 func TestPrivacyDeviceRegistrationPopulatedMigrationPostgres(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	config, err := pgx.ParseConfig(os.Getenv("WEBAUTHN_TEST_DSN"))
-	if err != nil || config == nil || config.Host != "127.0.0.1" || os.Getenv("WEBAUTHN_TEST_DATA_DIRECTORY") == "" {
-		t.Fatal("requires a task-owned loopback WEBAUTHN_TEST_DSN and WEBAUTHN_TEST_DATA_DIRECTORY")
+	config, err := pgx.ParseConfig(webauthnpg.IntegrationDSN(t))
+	if err != nil || config == nil || config.Host != "127.0.0.1" {
+		t.Fatal("requires a task-owned loopback PostgreSQL fixture")
 	}
 	// Concurrent DDL must be the sole statement. Supply the short lock timeout
 	// at connection startup, not SET plus CREATE in an implicit transaction.
@@ -48,10 +46,6 @@ func TestPrivacyDeviceRegistrationPopulatedMigrationPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(context.Background())
-	var directory string
-	if err := conn.QueryRow(ctx, "SHOW data_directory").Scan(&directory); err != nil || filepath.Clean(directory) != filepath.Clean(os.Getenv("WEBAUTHN_TEST_DATA_DIRECTORY")) {
-		t.Fatal("connection does not belong to the supplied disposable fixture", err)
-	}
 	for _, source := range []migrations.Source{identitypg.MigrationSource{}, webauthnpg.MigrationSource{}} {
 		history, err := source.Load(ctx)
 		if err != nil {

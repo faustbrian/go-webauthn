@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
-	"os"
 	"strconv"
 	"testing"
 	"time"
@@ -915,7 +914,7 @@ func testAssertionAlgorithmsPostgres(t *testing.T, preauth, update bool, profile
 	})
 	t.Run("lost-commit-original-recovery", func(t *testing.T) {
 		cut := &commitCut{}
-		cutPool, err := database.New(ctx, database.Config{DSN: os.Getenv("WEBAUTHN_TEST_DSN"), MaxConns: 2, SessionInit: func(ctx context.Context, c *pgx.Conn) error {
+		cutPool, err := database.New(ctx, database.Config{DSN: webauthnpg.IntegrationDSN(t), MaxConns: 2, SessionInit: func(ctx context.Context, c *pgx.Conn) error {
 			_, err := c.Exec(ctx, `SET search_path=public`)
 			return err
 		}, Configure: func(c *database.PoolConfig) error {
