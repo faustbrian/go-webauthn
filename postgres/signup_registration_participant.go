@@ -53,7 +53,9 @@ func (s *Store) SignupRegistrationCreation(input webauthn.CeremonyCreation, flow
 // SignupRegistrationFinalization accepts only the root verifier's opaque UV
 // registration transition for the exact original anonymous .signup-v1 parent.
 // The parent must create the prospective active identity in the same Work before
-// Apply; this participant creates neither that identity nor MFA/session effects.
+// Apply, through the identity kernel's passkey registration (PasskeyRegistrationPlan
+// and PasskeyRegistrationDomain.Apply), which owns this signup operation; this
+// participant creates neither that identity nor MFA/session effects.
 // Apply consumes only the ceremony stored with this original flow/prospective
 // ID, promotes its association once, then binds the existing RP-wide handle and
 // credential. Any failure must abort all parent effects. Check repeats the exact

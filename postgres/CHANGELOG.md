@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Breaking for signup parents: with the go-identity and
+  go-identity/postgres v0.0.0-20261215234454-565a6689f618 floor, the
+  identity kernel owns `identity.passkey.register-verify.signup-v1` as
+  passkey-only account creation. A verify parent that inserts
+  `identity.users` itself now fails closed with `webauthn: unavailable`.
+  Signup parents must take their fields from
+  `PasskeyRegistrationFields`, plan a `PasskeyRegistrationPlan`, call
+  `PasskeyRegistrationDomain.Apply` before the participant's `Apply`,
+  register an outbox contributor that implements
+  `PersistPasskeyRegistration`, and install the kernel's Status,
+  Credential, PasswordRegistration, PasswordSignupAcceptance and
+  PasskeyRegistration migrations. The
+  go-transactional-outbox/postgres/identity floor rises to
+  v0.0.0-20261026011803-e03d6969b19b, the first version with that
+  contributor.
+
 - Stage portable standalone WebAuthn device metadata at the tracked
   subject cut. Preserve passkey ownership and exclude credentials, key
   material, relying-party details and usernames from the export.
