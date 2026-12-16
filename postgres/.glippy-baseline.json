@@ -1,0 +1,19 @@
+{
+  "schema_version": 2,
+  "entries": [
+    {
+      "rule_id": "nil-context",
+      "path": "privacy_export_device_migration_test.go",
+      "message_key": "nil-context",
+      "source_fingerprint": "4fff4141c2eeac606d3943846660da3491bd880460b1c5e52127883a44d1c6cd",
+      "count": 1
+    },
+    {
+      "rule_id": "nil-context",
+      "path": "privacy_export_device_provenance_migration_test.go",
+      "message_key": "nil-context",
+      "source_fingerprint": "dbdbdc4ba5ef239cd775d59e4264f3f07752e2eadbdf635b21207d93588f98aa",
+      "count": 1
+    }
+  ]
+}

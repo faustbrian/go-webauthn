@@ -1,0 +1,33 @@
+{
+  "schema_version": 2,
+  "entries": [
+    {
+      "rule_id": "error-type-assertion",
+      "path": "service.go",
+      "message_key": "error-type-switch-case",
+      "source_fingerprint": "440b6abb5d2abc6c55dd7d7ad5ef96789fdb31307912759bf8a1ec7387b63cac",
+      "count": 1
+    },
+    {
+      "rule_id": "error-type-assertion",
+      "path": "service.go",
+      "message_key": "error-type-switch-case",
+      "source_fingerprint": "4ea927bf801b55e2b679084e4d509def94bc785a513c7df5a4486e6b532fee4c",
+      "count": 1
+    },
+    {
+      "rule_id": "error-type-assertion",
+      "path": "service.go",
+      "message_key": "error-type-switch-case",
+      "source_fingerprint": "937ae5f00de7b9a84faadf3bb3655560084039859c3fbcd36aa4a90fb06c9742",
+      "count": 1
+    },
+    {
+      "rule_id": "error-type-assertion",
+      "path": "service.go",
+      "message_key": "error-type-switch-case",
+      "source_fingerprint": "dda25de8c9b11f4a943dda5da4e9c671d388e4b2f8c01e679beef9580173b845",
+      "count": 1
+    }
+  ]
+}
