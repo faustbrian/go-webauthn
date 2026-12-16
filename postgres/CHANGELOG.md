@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Stage portable standalone WebAuthn device metadata at the tracked
+  subject cut. Preserve passkey ownership and exclude credentials, key
+  material, relying-party details and usernames from the export.
+
 - Offer an optional concurrent index for passkey registration provenance,
   including signup effects without a parent user ID.
 
