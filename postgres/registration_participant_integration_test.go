@@ -90,8 +90,10 @@ func (p *registrationOwner) ApplyFeature(ctx context.Context, w kernel.Work, c i
 	var err error
 	if p.signupIntent != nil {
 		// The kernel creates the prospective account in this same command; the
-		// protocol participant then fences on that actual active user.
-		if _, err = p.domain.Apply(ctx, w, owner, c); err != nil {
+		// protocol participant then fences on that actual active user. The
+		// real owner creates it even in foreign mode, so that case still
+		// reaches the participant's own foreign-owner guard.
+		if _, err = p.domain.Apply(ctx, w, p, c); err != nil {
 			return identity.FeatureReceipt{}, err
 		}
 	}

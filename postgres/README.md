@@ -111,9 +111,15 @@ supply `registration.user`, instead of adding that field yourself. Plan subject
 `credential` with the `identity.passkey.create_credential` lifecycle and audit
 event and a `kernel.PasskeyRegistrationPlan`, register an outbox contributor
 that implements `PersistPasskeyRegistration`, and create the account with
-`kernel.PasskeyRegistrationDomain.Apply` before participant `Apply`. The kernel
-refuses any other plan for this operation, so the verification reports
-`webauthn: unavailable`. Options keep the plain `registration.user` field.
+`kernel.PasskeyRegistrationDomain.Apply` before participant `Apply`. The plan's
+`CredentialID` must equal the command's `RecordID`, and its
+`CreationEventIndex` must differ from the lifecycle event index. Install the
+kernel's migrations in this order first: `StatusMigrationSource`,
+`CredentialMigrationSource`, `PasswordRegistrationMigrationSource`,
+`PasswordSignupAcceptanceMigrationSource`, then
+`PasskeyRegistrationMigrationSource`. The kernel refuses any other plan for this
+operation, so the verification reports `webauthn: unavailable`. Options keep the
+plain `registration.user` field.
 
 Options retain only the bounded protocol ceremony and parent effects, without
 creating an identity, stable user handle, credential or session. For verified
