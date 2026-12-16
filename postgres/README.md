@@ -117,7 +117,8 @@ that implements `PersistPasskeyRegistration`, and create the account with
 kernel's migrations in this order first: `StatusMigrationSource`,
 `CredentialMigrationSource`, `PasswordRegistrationMigrationSource`,
 `PasswordSignupAcceptanceMigrationSource`, then
-`PasskeyRegistrationMigrationSource`. The kernel refuses any other plan for this
+`PasskeyRegistrationMigrationSource`. Any historical magic-link or username
+migrations you select go before `PasskeyRegistrationMigrationSource`. The kernel refuses any other plan for this
 operation, so the verification reports `webauthn: unavailable`. Options keep the
 plain `registration.user` field.
 
