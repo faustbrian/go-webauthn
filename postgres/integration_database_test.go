@@ -17,34 +17,38 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// integrationDatabases maps each top-level test name to its database URL, so
-// a test and its subtests share one database. The map is guarded by
+// integrationDatabases maps the name of each test that created a database to
+// its URL, so the test's subtests share it. The map is guarded by
 // integrationDatabasesMu.
 var (
 	integrationDatabasesMu sync.Mutex
 	integrationDatabases   = map[string]string{}
 )
 
-// IntegrationDSN returns the URL of an empty database owned by the calling
-// top-level test, created on the golib PostgreSQL fixture that
-// TEST_DATABASE_URL names. Subtests receive their parent's database. When the
-// top-level test ends, the database is dropped WITH (FORCE) and every role
+// IntegrationDSN returns the URL of an empty database created for the calling
+// test on the golib PostgreSQL fixture that TEST_DATABASE_URL names. A test
+// whose ancestor already called it receives that ancestor's database instead.
+// When the creating test ends, the database is dropped WITH (FORCE) and every role
 // created since it was made is dropped too, because migrations create
 // cluster-wide roles that the next test's migrations create again. Tests
 // using it must therefore not run in parallel. A missing, unparsable or
 // non-loopback TEST_DATABASE_URL fails the test; there is no fallback.
 func IntegrationDSN(t testing.TB) string {
 	t.Helper()
-	root, _, nested := strings.Cut(t.Name(), "/")
+	owner := t.Name()
 	integrationDatabasesMu.Lock()
-	dsn, exists := integrationDatabases[root]
+	for name := owner; ; {
+		if dsn, exists := integrationDatabases[name]; exists {
+			integrationDatabasesMu.Unlock()
+			return dsn
+		}
+		index := strings.LastIndex(name, "/")
+		if index < 0 {
+			break
+		}
+		name = name[:index]
+	}
 	integrationDatabasesMu.Unlock()
-	if exists {
-		return dsn
-	}
-	if nested {
-		t.Fatal("call IntegrationDSN in the top-level test before its subtests")
-	}
 	base := os.Getenv("TEST_DATABASE_URL")
 	if base == "" {
 		t.Fatal("TEST_DATABASE_URL must name a task-owned loopback PostgreSQL fixture")
@@ -58,7 +62,7 @@ func IntegrationDSN(t testing.TB) string {
 	if _, err := rand.Read(random); err != nil {
 		t.Fatal(err)
 	}
-	digest := sha256.Sum256([]byte(root))
+	digest := sha256.Sum256([]byte(owner))
 	// 5 + 16 + 1 + 16 bytes stays well inside PostgreSQL's 63-byte limit.
 	name := "test_" + hex.EncodeToString(digest[:8]) + "_" + hex.EncodeToString(random)
 	identifier := pgx.Identifier{name}.Sanitize()
@@ -96,13 +100,13 @@ func IntegrationDSN(t testing.TB) string {
 		t.Fatal("create the test database:", err)
 	}
 	location.Path = "/" + name
-	dsn = location.String()
+	dsn := location.String()
 	integrationDatabasesMu.Lock()
-	integrationDatabases[root] = dsn
+	integrationDatabases[owner] = dsn
 	integrationDatabasesMu.Unlock()
 	t.Cleanup(func() {
 		integrationDatabasesMu.Lock()
-		delete(integrationDatabases, root)
+		delete(integrationDatabases, owner)
 		integrationDatabasesMu.Unlock()
 		if err := administer(func(ctx context.Context, conn *pgx.Conn) error {
 			if _, err := conn.Exec(ctx, "DROP DATABASE IF EXISTS "+identifier+" WITH (FORCE)"); err != nil {
