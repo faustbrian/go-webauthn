@@ -63,6 +63,7 @@ const privacyDeviceStandaloneSQL = `SELECT coalesce(e.after_credential->>'RPID',
 // Neither an options/assertion effect nor another owner's current table can
 // establish passkey registration. Exact genuine sources are classified only;
 // their device projections remain passkey-owned and are never duplicated here.
+// #nosec G101 -- SQL query text that names credential columns; it holds no credential.
 const privacyDevicePasskeySQL = `SELECT coalesce(e.after_credential->>'RPID',''),
  coalesce(CASE WHEN c.tenant_id=$1 AND c.user_id=$2
  THEN rtrim(translate(encode(sha256(c.credential_id),'base64'),'+/','-_'),'=') END,''),

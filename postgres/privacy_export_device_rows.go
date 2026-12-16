@@ -150,9 +150,9 @@ func privacyDevicePortableID(rp, target string) (string, error) {
 		return "", identity.UnavailableError{}
 	}
 	frame := []byte("webauthn/privacy-device-id/v1\x00")
-	frame = binary.BigEndian.AppendUint32(frame, uint32(len(rp)))
+	frame = binary.BigEndian.AppendUint32(frame, uint32(len(rp))) // #nosec G115 -- rp was checked to be at most 253 bytes above.
 	frame = append(frame, rp...)
-	frame = binary.BigEndian.AppendUint32(frame, uint32(len(digest)))
+	frame = binary.BigEndian.AppendUint32(frame, uint32(len(digest))) // #nosec G115 -- digest was checked to be exactly sha256.Size bytes above.
 	frame = append(frame, digest...)
 	id := sha256.Sum256(frame)
 	return base64.RawURLEncoding.EncodeToString(id[:]), nil
