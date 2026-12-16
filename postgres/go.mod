@@ -11,7 +11,7 @@ require (
 	github.com/faustbrian/go-identity/postgres v0.0.0-20261215234454-565a6689f618
 	github.com/faustbrian/go-migrations/v3 v3.1.1-0.20261015110643-ca105f265cfc
 	github.com/faustbrian/go-postgres v1.1.1-0.20260912090843-61261695bcc7
-	github.com/faustbrian/go-transactional-outbox/postgres/identity v0.0.0-20261015133445-5c139522d060
+	github.com/faustbrian/go-transactional-outbox/postgres/identity v0.0.0-20261026011803-e03d6969b19b
 	github.com/faustbrian/go-transactional-outbox/v2 v2.1.2
 	github.com/faustbrian/go-webauthn v0.0.0-20261113073617-d7f4fe527c15
 	github.com/jackc/pgx/v5 v5.11.0
