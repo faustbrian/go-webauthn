@@ -1,6 +1,6 @@
 # go-webauthn documentation map
 
-[Repository README](../README.md) · [Current Golib portal](https://github.com/faustbrian/go-library-tools/blob/main/docs/ecosystem/README.md) · [Published ecosystem snapshot](https://github.com/faustbrian/go-library-tools/blob/v1.8.4/docs/ecosystem/README.md)
+[Repository README](../README.md)
 
 **Status: experimental implementation; release qualification incomplete.**
 The root protocol library and independent PostgreSQL adapter implement the

@@ -163,39 +163,27 @@ Whole-unit qualification additionally retains the full original goal's coverage,
 mutation, security, compatibility, lifecycle and release obligations. A local
 test or source pin is not a release, whole-unit conformance or production claim.
 
-Use the checksum-verified public `golib` release declared in `.golib.yaml`,
-with Go 1.27.2 as the verification producer. Both modules retain Go 1.27.0
-as their minimum. The [historical repository goal](docs/goal.md) is not a
-runtime or release qualification claim.
-An ordinary standalone checkout is sufficient, without sibling repositories,
-goal ledgers or building Tools from source:
+Use Go 1.27.2 for verification. Both modules retain Go 1.27.0 as their
+minimum. The [historical repository goal](docs/goal.md) is not a runtime or
+release qualification claim. An ordinary standalone checkout is sufficient,
+without sibling repositories or goal ledgers.
 
-```sh
-make check
-make ci
-```
+`scripts/check.sh` runs the same checks as CI: `go vet`, `go test` with the
+`integration` tag, the glippy lint configured in `.glippy.toml`, govulncheck
+and gosec, for the root and `postgres` modules. Tool versions are pinned in
+`tools/go.mod`, so the Go toolchain is the only prerequisite. Run one step with
+`scripts/check.sh test` (or `vet`, `lint`, `vuln`, `gosec`). The `postgres`
+integration tests need a disposable loopback PostgreSQL server in
+`TEST_DATABASE_URL`; they create and drop a database and audit roles per test.
+CI provides one as a service container.
 
-Both routes, and the `make fast-check` alias, check configuration, repository
-structure, cohesion, offline specification decisions, local documentation links
-and unconditional whole-tree secrets. They run no application tests, mutation
-campaigns or release checks. Hosted Required applies the same structural checks
-and scans committed changed content against the exact validated PR base or push
-before commit, without a fallback base or a duplicate full-history scan.
-Missing or invalid change identities and failed checks remain failures.
-
-`make check-full` optionally preserves the previous full manifest-selected
-contract, including broad spelling and external-link documentation assurance.
-It is not an ordinary CI prerequisite and does not establish runtime or release
-qualification for the experimental implementation.
-
-`make check-online` explicitly adds authoritative specification refresh to the
-local contract. Scheduled and manual CI also refresh those authorities online
-and run whole-tree secrets. Passing any of these planning routes is not runtime
-security or release qualification.
-
-See the versioned [Golib ecosystem index](https://github.com/faustbrian/go-library-tools/blob/v1.8.4/docs/ecosystem/README.md)
-and [package-family guidance](https://github.com/faustbrian/go-library-tools/blob/v1.8.4/docs/ecosystem/design-language.md#package-families-and-selection)
-for the shared design language.
+glippy accepts the existing findings recorded in each module's
+`.glippy-baseline.json`; new findings fail. Fix a finding, or suppress it
+inline with `//glippy:ignore <rule> <reason>`. Secret scanning runs gitleaks
+with `.gitleaks.toml` over new commits on every change and over full history
+on the weekly schedule; reviewed false positives go in `.gitleaksignore` as
+exact finding fingerprints. Passing these checks is not runtime security or
+release qualification.
 
 ## License
 
