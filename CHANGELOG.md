@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Run CI with this repository's own `scripts/check.sh` and standard tools
+  pinned in `tools/go.mod`: `go vet`, tests including the `postgres`
+  integration tests against a PostgreSQL service container, glippy,
+  govulncheck, gosec and gitleaks. The repository no longer depends on
+  go-library-tools; `.golib.yaml`, `modules.json`, `packages.json`, the golib
+  Makefile and the cspell setup are removed.
 - Require `golang.org/x/sys` and record its `go.sum` entries so the module
   builds for linux/amd64 in readonly module mode, where `golang.org/x/crypto`
   imports `golang.org/x/sys/cpu`. Behavior is unchanged.
