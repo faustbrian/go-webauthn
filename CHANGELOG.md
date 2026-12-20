@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add an explicit packed-self attestation profile with exact credential-key
+  algorithm/signature verification, frozen ceremony/digest policy and direct
+  conveyance. None fallback, certificate/ECDAA trust and unknown statements
+  deny. The zero none profile remains byte-compatible; device provenance and
+  browser interoperability are not established by self attestation.
+
 - Run CI with this repository's own `scripts/check.sh` and standard tools
   pinned in `tools/go.mod`: `go vet`, tests including the `postgres`
   integration tests against a PostgreSQL service container, glippy,

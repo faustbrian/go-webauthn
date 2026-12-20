@@ -1,6 +1,6 @@
 # go-webauthn
 
-**Selected identified-user and discoverable none/ES256 or opt-in Ed25519/RS256 profiles; whole-unit qualification
+**Selected identified-user and discoverable none or opt-in packed-self attestation, ES256 or opt-in Ed25519/RS256 profiles; whole-unit qualification
 and release remain incomplete.**
 
 The root module owns WebAuthn protocol verification. The independent
@@ -60,6 +60,30 @@ Identified and discoverable paths retain the same current-subject, one-use,
 counter/backup, rollback and historical-recovery contracts. Independent Ed25519
 crypto fixtures are exercised, but actual Ed25519 browser/authenticator
 interoperability remains unverified; retained Chromium evidence is ES256-only.
+
+### Packed self attestation
+
+Set `Config.Attestation = webauthn.PackedSelfAttestation` to select the
+self-only profile. The zero value `NoneAttestation` retains the existing
+none format, serialized ceremony rows and challenge digests. Both identified
+and discoverable ceremonies freeze the exact policy; advance `RelyingParty.Version`
+when changing it. In-flight ceremonies cannot be reinterpreted under a new policy.
+
+Self-only creation requests `attestation: "direct"`, and requires a `packed`
+statement containing only `alg` and `sig`. The statement algorithm must match
+the credential's selected ES256, Ed25519 or RS256 key, and its signature must
+cover the exact authenticator bytes and original client-data hash. A `none`
+response is a denied downgrade, not a fallback. Certificate-backed `x5c`, ECDAA,
+other formats and unknown statement members deny; there is no trust-store lookup
+or network access. UP/UV, origin, tenant, challenge and atomic finalization
+requirements remain unchanged, and the enrolled credential uses the existing
+assertion API.
+
+Self attestation proves credential-key possession, **not device provenance,
+manufacturer trust or hardware protection**. Enrollment extension metadata
+retains its existing non-provenance authority classification. Root public-flow
+tests cover registration, assertion and denial; real PostgreSQL adapter proof
+is separate. Self-attestation browser interoperability remains unverified.
 
 ### Discoverable credentials
 

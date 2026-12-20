@@ -22,7 +22,7 @@ type service struct {
 // No protocol capability is available without a nonnil durable Store. The caller
 // owns store lifetime, identity authorization and tenant-to-RP selection.
 func New(c Config, d Dependencies) (Service, error) {
-	if d.Store == nil || nilStore(d.Store) || !safeID(string(c.TenantID)) || c.ChallengeKey.key == nil || c.MaximumDuration <= 0 || c.MaximumDuration > time.Minute || c.RelyingParty.Version == 0 || len(c.RelyingParty.Name) == 0 || len(c.RelyingParty.Name) > 128 || len(c.RelyingParty.Origins) == 0 || len(c.RelyingParty.Origins) > 32 || c.Extensions.CredentialProtection > 3 || c.Extensions.EnforceCredentialProtection && c.Extensions.CredentialProtection == 0 {
+	if d.Store == nil || nilStore(d.Store) || !safeID(string(c.TenantID)) || c.ChallengeKey.key == nil || c.MaximumDuration <= 0 || c.MaximumDuration > time.Minute || c.RelyingParty.Version == 0 || len(c.RelyingParty.Name) == 0 || len(c.RelyingParty.Name) > 128 || len(c.RelyingParty.Origins) == 0 || len(c.RelyingParty.Origins) > 32 || c.Attestation > PackedSelfAttestation || c.Extensions.CredentialProtection > 3 || c.Extensions.EnforceCredentialProtection && c.Extensions.CredentialProtection == 0 {
 		return nil, Invalid{Field: "configuration"}
 	}
 	seen := map[string]bool{}
@@ -124,7 +124,7 @@ func (s *service) create(ctx context.Context, c CeremonyContext, handle []byte, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.config.MaximumDuration)
 	defer cancel()
-	i := CeremonyIntent{Context: c, Kind: kind, RPID: s.config.RelyingParty.ID, RPVersion: s.config.RelyingParty.Version, Origin: origin, UserHandle: bytes.Clone(handle), AllowedCredentials: cloneIDs(ids), Extensions: s.config.Extensions, ResidentKeyRequired: resident, Algorithms: slices.Clone(s.config.Algorithms)}
+	i := CeremonyIntent{Context: c, Kind: kind, RPID: s.config.RelyingParty.ID, RPVersion: s.config.RelyingParty.Version, Origin: origin, UserHandle: bytes.Clone(handle), AllowedCredentials: cloneIDs(ids), Extensions: s.config.Extensions, ResidentKeyRequired: resident, Attestation: s.config.Attestation, Algorithms: slices.Clone(s.config.Algorithms)}
 	state := &creationState{intent: i, key: s.config.ChallengeKey.key()}
 	r, ch, outcome, e := s.store.CreateCeremony(ctx, CeremonyCreation{access: func() *creationState { return state }})
 	if e != nil || outcome != identity.CommitOutcomeCommitted {
@@ -177,7 +177,7 @@ func (s *service) load(ctx context.Context, c CeremonyContext, id, origin, kind 
 	if kind == "get-discoverable" {
 		validShape = len(r.Intent.UserHandle) == 0 && len(r.Intent.AllowedCredentials) == 0 && !r.Intent.ResidentKeyRequired
 	}
-	if r.ID != id || r.Version != version || r.Intent.Kind != kind || r.Intent.Context.TenantID != c.TenantID || r.Intent.Context.UserID != c.UserID || r.Intent.Context.AnonymousFlowID != c.AnonymousFlowID || r.Intent.Context.ActorID != c.ActorID || r.Intent.RPID != s.config.RelyingParty.ID || r.Intent.RPVersion != s.config.RelyingParty.Version || r.Intent.Origin != origin || r.Intent.Extensions != s.config.Extensions || !sameAlgorithms(r.Intent.Algorithms, s.config.Algorithms) || !validShape || !validIDs(r.Intent.AllowedCredentials) || r.ChallengeDigest == ([32]byte{}) || r.ExpiresAt.IsZero() {
+	if r.ID != id || r.Version != version || r.Intent.Kind != kind || r.Intent.Context.TenantID != c.TenantID || r.Intent.Context.UserID != c.UserID || r.Intent.Context.AnonymousFlowID != c.AnonymousFlowID || r.Intent.Context.ActorID != c.ActorID || r.Intent.RPID != s.config.RelyingParty.ID || r.Intent.RPVersion != s.config.RelyingParty.Version || r.Intent.Origin != origin || r.Intent.Extensions != s.config.Extensions || r.Intent.Attestation != s.config.Attestation || !sameAlgorithms(r.Intent.Algorithms, s.config.Algorithms) || !validShape || !validIDs(r.Intent.AllowedCredentials) || r.ChallengeDigest == ([32]byte{}) || r.ExpiresAt.IsZero() {
 		return CeremonyRecord{}, Denied{}
 	}
 	return cloneCeremony(r), nil
@@ -228,7 +228,7 @@ func (s *service) VerifyRegistration(ctx context.Context, r VerifyRegistrationRe
 	if e != nil {
 		return VerifiedRegistration{}, e
 	}
-	credential, e := registrationCredential(att, id, ceremony, b.Extensions)
+	credential, e := registrationCredential(att, id, client, ceremony, b.Extensions)
 	if e != nil {
 		return VerifiedRegistration{}, e
 	}
@@ -350,7 +350,7 @@ func (s *service) Recover(ctx context.Context, r RecoveryRequest) (identity.Comm
 	return s.store.Recover(ctx, r)
 }
 func sameIntent(a, b CeremonyIntent) bool {
-	return a.Context == b.Context && a.Kind == b.Kind && a.RPID == b.RPID && a.RPVersion == b.RPVersion && a.Origin == b.Origin && a.Extensions == b.Extensions && a.ResidentKeyRequired == b.ResidentKeyRequired && sameAlgorithms(a.Algorithms, b.Algorithms) && bytes.Equal(a.UserHandle, b.UserHandle) && slices.EqualFunc(a.AllowedCredentials, b.AllowedCredentials, bytes.Equal)
+	return a.Context == b.Context && a.Kind == b.Kind && a.RPID == b.RPID && a.RPVersion == b.RPVersion && a.Origin == b.Origin && a.Extensions == b.Extensions && a.Attestation == b.Attestation && a.ResidentKeyRequired == b.ResidentKeyRequired && sameAlgorithms(a.Algorithms, b.Algorithms) && bytes.Equal(a.UserHandle, b.UserHandle) && slices.EqualFunc(a.AllowedCredentials, b.AllowedCredentials, bytes.Equal)
 }
 
 func sameAlgorithms(a, b []Algorithm) bool {

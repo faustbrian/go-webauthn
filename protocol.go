@@ -151,7 +151,7 @@ func es256Key(m map[any]any) (*ecdsa.PublicKey, error) {
 	}
 	return key, nil
 }
-func registrationCredential(att, id []byte, r CeremonyRecord, clientExt map[string]json.RawMessage) (Credential, error) {
+func registrationCredential(att, id, client []byte, r CeremonyRecord, clientExt map[string]json.RawMessage) (Credential, error) {
 	var c Credential
 	m, e := parseCBOR(att)
 	if e != nil {
@@ -166,11 +166,6 @@ func registrationCredential(att, id []byte, r CeremonyRecord, clientExt map[stri
 	if !ok || !sok || !aok {
 		return c, Invalid{Field: "attestation"}
 	}
-	// Only none is selected. packed/fido-u2f are not interpreted as trusted
-	// merely because they can be structurally decoded (WebAuthn baseline).
-	if fmt != "none" || len(statement) != 0 {
-		return c, Denied{}
-	}
 	a, e := parseAuthenticator(auth, r.Intent.RPID, true)
 	if e != nil {
 		return c, e
@@ -180,6 +175,9 @@ func registrationCredential(att, id []byte, r CeremonyRecord, clientExt map[stri
 	}
 	if !allowsAlgorithm(r.Intent.Algorithms, a.algorithm) {
 		return c, Denied{}
+	}
+	if e = verifyAttestation(r.Intent.Attestation, fmt, statement, auth, client, a); e != nil {
+		return c, e
 	}
 	ext, e := selectedExtensions(r.Intent.Extensions, a.extensions, clientExt, true)
 	if e != nil {
@@ -217,33 +215,11 @@ func assertionCredential(b browserResponse, client []byte, r CeremonyRecord, bef
 	if e != nil || int32(algorithm) != before.Algorithm || !allowsAlgorithm(r.Intent.Algorithms, algorithm) {
 		return Credential{}, false, Denied{}
 	}
-	maximumSignature := 80 // Existing bounded ECDSA DER and Ed25519 profiles.
-	if public, ok := key.(*rsa.PublicKey); ok {
-		maximumSignature = public.Size()
-	}
-	sig, e := decodeBase64(b.Response.Signature, maximumSignature)
+	sig, e := decodeBase64(b.Response.Signature, signatureLimit(key))
 	if e != nil {
 		return Credential{}, false, e
 	}
-	// §7.2 hashes the exact received clientDataJSON bytes, never reserialization.
-	clientHash := sha256.Sum256(client)
-	signed := make([]byte, 0, len(auth)+32)
-	signed = append(signed, auth...)
-	signed = append(signed, clientHash[:]...)
-	valid := false
-	switch public := key.(type) {
-	case *ecdsa.PublicKey:
-		hash := sha256.Sum256(signed)
-		valid = ecdsa.VerifyASN1(public, hash[:], sig)
-	case ed25519.PublicKey:
-		// WebAuthn §6.5.5: Ed25519 signs the message, not its SHA-256 digest;
-		// Ed25519ph and Ed25519ctx are not selected profiles.
-		valid = ed25519.Verify(public, signed, sig)
-	case *rsa.PublicKey:
-		hash := sha256.Sum256(signed)
-		valid = rsa.VerifyPKCS1v15(public, crypto.SHA256, hash[:], sig) == nil
-	}
-	if !valid {
+	if !verifyCredentialSignature(key, auth, client, sig) {
 		return Credential{}, false, Denied{}
 	}
 	risk := before.BackupEligible && a.counter <= before.Counter
@@ -293,4 +269,66 @@ func selectedExtensions(selected ExtensionRequestSet, auth map[any]any, client m
 		}
 	}
 	return out, nil
+}
+
+// verifyAttestation implements WebAuthn CR20260526 §8.2 self attestation only.
+// A credential-key signature does not establish manufacturer/device trust.
+func verifyAttestation(policy AttestationPolicy, format string, statement map[any]any, auth, client []byte, a authenticatorData) error {
+	switch policy {
+	case NoneAttestation:
+		if format != "none" || len(statement) != 0 {
+			return Denied{}
+		}
+		return nil
+	case PackedSelfAttestation:
+		// Exactly alg/sig excludes x5c, ECDAA and unsupported trust profiles.
+		if format != "packed" || len(statement) != 2 {
+			return Denied{}
+		}
+		alg, ok := cborInteger(statement["alg"])
+		sig, sigOK := statement["sig"].([]byte)
+		if !ok || alg != int64(a.algorithm) || !sigOK {
+			return Denied{}
+		}
+		m, err := parseCBOR(a.key)
+		if err != nil {
+			return err
+		}
+		_, key, err := coseKey(m)
+		if err != nil {
+			return err
+		}
+		if len(sig) == 0 || len(sig) > signatureLimit(key) || !verifyCredentialSignature(key, auth, client, sig) {
+			return Denied{}
+		}
+		return nil
+	}
+	return Denied{}
+}
+
+func signatureLimit(key any) int {
+	if public, ok := key.(*rsa.PublicKey); ok {
+		return public.Size()
+	}
+	return 80 // Bounded ECDSA DER and Ed25519 signatures.
+}
+
+func verifyCredentialSignature(key any, auth, client, sig []byte) bool {
+	// WebAuthn §7/§8.2 signs exact authenticator bytes and the hash of the
+	// original clientDataJSON bytes, never reserialization or a prehashed EdDSA.
+	clientHash := sha256.Sum256(client)
+	signed := make([]byte, 0, len(auth)+len(clientHash))
+	signed = append(signed, auth...)
+	signed = append(signed, clientHash[:]...)
+	switch public := key.(type) {
+	case *ecdsa.PublicKey:
+		hash := sha256.Sum256(signed)
+		return ecdsa.VerifyASN1(public, hash[:], sig)
+	case ed25519.PublicKey:
+		return ed25519.Verify(public, signed, sig)
+	case *rsa.PublicKey:
+		hash := sha256.Sum256(signed)
+		return rsa.VerifyPKCS1v15(public, crypto.SHA256, hash[:], sig) == nil
+	}
+	return false
 }

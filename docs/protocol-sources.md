@@ -2,7 +2,12 @@
 
 These are finite **selected ceremony profiles**, not whole-unit
 conformance or a release. The supported algorithm/attestation combinations are ES256 or
-explicitly selected Ed25519/RS256 with `none`; unsupported profiles fail closed. Trusted attestation,
+explicitly selected Ed25519/RS256 with `none` or opt-in packed self attestation;
+unsupported profiles fail closed. Packed self follows WebAuthn §8.2 without
+`x5c`: exact algorithm equality and a credential-key signature over
+`authenticatorData || SHA-256(clientDataJSON)`. This is possession evidence,
+not manufacturer/device trust; none fallback and certificate/ECDAA profiles deny.
+Trusted attestation,
 metadata, sessions, passkey orchestration and reference/HTTP
 composition remain later scope under the complete retained goals.
 The discoverable profile is a native prerequisite for later passkey integration,

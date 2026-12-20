@@ -212,6 +212,9 @@ func (o *optionsState) transfer(ctx context.Context, deliver func(context.Contex
 			}
 			options["pubKeyCredParams"] = params
 			options["attestation"] = "none"
+			if o.record.Intent.Attestation == PackedSelfAttestation {
+				options["attestation"] = "direct"
+			}
 			resident := "discouraged"
 			if o.record.Intent.ResidentKeyRequired {
 				resident = "required"
@@ -288,6 +291,12 @@ func challengeDigest(key [32]byte, r CeremonyRecord, challenge []byte) [32]byte 
 			binary.BigEndian.PutUint64(n[:], uint64(int64(algorithm))) // #nosec G115 -- the digest deliberately encodes the two's-complement bit pattern of the algorithm.
 			_, _ = h.Write(n[:])
 		}
+	}
+	// Keep the default none profile byte-compatible; explicit self policy
+	// is domain-separated so a stored ceremony cannot be reinterpreted.
+	if r.Intent.Attestation != NoneAttestation {
+		_, _ = h.Write([]byte("webauthn-attestation-v1"))
+		_, _ = h.Write([]byte{byte(r.Intent.Attestation)})
 	}
 	var out [32]byte
 	copy(out[:], h.Sum(nil))

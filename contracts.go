@@ -1,4 +1,4 @@
-// Package webauthn implements a bounded WebAuthn Level 3 none-attestation,
+// Package webauthn implements bounded WebAuthn Level 3 none or packed-self attestation,
 // ES256 or explicitly selected Ed25519/RS256 protocol profile. It does not authorize
 // identity enrollment or issue sessions. Trusted workflows authorize context first.
 package webauthn
@@ -126,14 +126,29 @@ const (
 	RS256 Algorithm = -257
 )
 
+// AttestationPolicy selects a closed attestation verification profile. Self
+// attestation proves credential-key possession, never device provenance.
+type AttestationPolicy uint8
+
+const (
+	// NoneAttestation accepts only the none format with an empty statement.
+	NoneAttestation AttestationPolicy = iota
+	// PackedSelfAttestation requires packed alg/sig signed by the credential key.
+	// Certificate-backed, ECDAA and none responses are rejected, not downgraded.
+	PackedSelfAttestation
+)
+
 // Config selects one trusted tenant and one RP. This finite profile always
-// requires UP and UV, none attestation, and a five-minute 32-byte challenge.
+// requires UP and UV and a five-minute 32-byte challenge. Zero Attestation
+// selects none; packed self requires explicit opt-in and has no device trust.
 // ChallengeKey is a nonzero deployment-owned HMAC key; keep it stable while
 // ceremonies exist. The service copies it and never serializes it.
 type Config struct {
 	TenantID     identity.TenantID
 	RelyingParty RelyingParty
 	Extensions   ExtensionRequestSet
+	// Attestation is frozen for every ceremony. Advance RP.Version on changes.
+	Attestation AttestationPolicy
 	// Algorithms is an ordered, copied allowlist used for both ceremonies.
 	// Nil preserves the legacy ES256-only profile and stored ceremony bytes.
 	// An explicit list must be nonempty, unique and limited to ES256/EdDSA/RS256.
@@ -190,6 +205,8 @@ type CeremonyIntent struct {
 	// Algorithms freezes the exact explicit profile. Absent means legacy ES256,
 	// never the current service's expanded policy. Omission preserves old rows.
 	Algorithms []Algorithm `json:",omitempty"`
+	// Attestation freezes the exact profile. Zero preserves legacy none rows.
+	Attestation AttestationPolicy `json:",omitempty"`
 }
 
 func (CeremonyIntent) Format(s fmt.State, _ rune) { redact(s) }
