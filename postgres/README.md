@@ -25,6 +25,22 @@ reinterpret an in-flight ceremony. RS256 selects the root's exponent-65537,
 These additive selections require no schema
 migration and grant no parent identity/session authority.
 
+The root's opt-in `Config.Attestation = webauthn.PackedSelfAttestation`
+requires a packed statement signed by the new credential's selected key. The
+PostgreSQL store retains that exact policy in ceremony/effect JSON and original
+command digests; a service restarted with a different policy cannot reinterpret
+an in-flight ceremony. `NoneAttestation` remains zero and omitted from serialized
+intent, preserving existing stored rows and retry identities. No new schema
+migration is required. Self attestation proves possession of the credential key,
+not authenticator provenance, device certification or a trusted manufacturer.
+Certificate-backed packed and ECDAA attestation remain unsupported.
+
+The [packed-self consumer test](packed_self_integration_test.go) walks through
+public registration and assertion against real PostgreSQL for ES256, Ed25519
+and RS256. It also exercises restart, policy mismatch, downgrade, signature,
+origin and tenant denial, replay, and the unchanged legacy none profile. These
+synthetic authenticator responses do not establish browser interoperability.
+
 Session-bound additional enrollment explicitly selects three profiles, all
 self-human, owner `passkey`, schema version 1 and required record:
 

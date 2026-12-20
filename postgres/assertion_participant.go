@@ -54,7 +54,7 @@ func assertionContext(c webauthn.CeremonyContext, preauth bool) bool {
 }
 
 func assertionIntent(i webauthn.CeremonyIntent, preauth bool) bool {
-	// The root owns mandatory UP/UV and none-attestation enrollment. Assertion
+	// The root owns mandatory UP/UV and the selected enrollment attestation. Assertion
 	// has no residency claim; the passkey owner admits its enrolled mapping.
 	return i.Kind == "get" && len(i.UserHandle) == 32 && len(i.AllowedCredentials) > 0 && assertionContext(i.Context, preauth) && registrationAlgorithms(i.Algorithms)
 }

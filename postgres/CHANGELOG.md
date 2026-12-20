@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Retain the root verifier's opt-in packed-self attestation policy in existing
+  ceremony and effect records. Real PostgreSQL consumer tests exercise selected
+  ES256, Ed25519 and RS256 registration/assertion, restart, fail-closed denials,
+  replay and unchanged legacy none intent. No schema migration is added.
+
 - Breaking for signup parents: with the go-identity and
   go-identity/postgres v0.0.0-20261215234454-565a6689f618 floor, the
   identity kernel owns `identity.passkey.register-verify.signup-v1` as

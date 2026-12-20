@@ -75,6 +75,8 @@ github.com/faustbrian/go-transactional-outbox/v2 v2.1.2 h1:ecjTfVcmgxHzprVtqik4n
 github.com/faustbrian/go-transactional-outbox/v2 v2.1.2/go.mod h1:0NjwGzOOtvmLkufhkQK1HHhz+Tbi1WQ/1c9TTGqEaiI=
 github.com/faustbrian/go-webauthn v0.0.0-20261113073617-d7f4fe527c15 h1:EGBGWwLLWzG8QiF2O9oypzRFDKq8Q+JhoK/xyvRa9PI=
 github.com/faustbrian/go-webauthn v0.0.0-20261113073617-d7f4fe527c15/go.mod h1:GEdL4XWkuetUkfxRonD6dyoLxn6sTmrPruYVrx6RoHs=
+github.com/faustbrian/go-webauthn v0.0.0-20261220043835-d68f8af7b419 h1:yrSvePTKKj7bDHvKBjYzajUG3Zu7murtUo4AqIH5abg=
+github.com/faustbrian/go-webauthn v0.0.0-20261220043835-d68f8af7b419/go.mod h1:FvWkJRyY52CwasQ4OXE68JKDv2hSdXjPBG3v+uTqw1w=
 github.com/felixge/httpsnoop v1.1.0 h1:3YtUj32ZZkqZtt3sZZsClsymw/QDuVfpNhoA31zeORc=
 github.com/felixge/httpsnoop v1.1.0/go.mod h1:Zqxgdd+1Rkcz8euOqdr7lqgCRJztwr5hp9vDSi5UZCE=
 github.com/go-logr/logr v1.4.4 h1:tG4xh9yMsRCAiodLVTxyrkzSZ9+o0L1Kg/+cPVcbP/8=
