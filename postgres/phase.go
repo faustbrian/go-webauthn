@@ -28,6 +28,9 @@ type phase struct {
 	applied             bool
 	signupFlow          string
 	sessionRegistration bool
+	// An MFA parent is anonymous, but its original protocol ceremony identifies
+	// the verified target. It is not discoverable signin or subject resolution.
+	securityKey bool
 	// Composed registration aliases share reveal/generation state. The owning
 	// native invocation is serial, just like the generation-bound Work itself.
 	participantGenerated, participantReleased bool
@@ -55,6 +58,9 @@ func (p *phase) ValidateFeatureCommand(c identity.Command, plan kernel.CommandPl
 }
 func (p *phase) current(ctx context.Context, w kernel.Work) error {
 	user := p.binding.UserID
+	if p.securityKey {
+		user = p.ceremony.Intent.Context.UserID
+	}
 	if p.signupFlow != "" {
 		if p.registration == nil {
 			// A pending registration is not an authenticated account. The
@@ -63,7 +69,7 @@ func (p *phase) current(ctx context.Context, w kernel.Work) error {
 		}
 		user = p.registration.Context.UserID
 	}
-	discoverable := p.signupFlow == "" && (p.binding.AnonymousFlowID != "" || p.assertion != nil && p.assertion.Ceremony.Intent.Kind == "get-discoverable")
+	discoverable := !p.securityKey && p.signupFlow == "" && (p.binding.AnonymousFlowID != "" || p.assertion != nil && p.assertion.Ceremony.Intent.Kind == "get-discoverable")
 	if discoverable {
 		if p.creation != nil {
 			return nil
@@ -221,6 +227,9 @@ func (p *phase) bindRegistrationHandle(ctx context.Context, w kernel.Work) error
 func (p *phase) consume(ctx context.Context, w kernel.Work) error {
 	r := p.ceremony
 	user, flow := p.binding.UserID, p.binding.AnonymousFlowID
+	if p.securityKey {
+		user, flow = r.Intent.Context.UserID, ""
+	}
 	if p.assertion != nil && r.Intent.Kind == "get-discoverable" {
 		// A verified resident assertion may finalize under its self-human
 		// parent, but its one-use ceremony remains in the original anonymous
@@ -334,7 +343,13 @@ func (p *phase) persistEvidenceFor(ctx context.Context, w kernel.Work, owner ker
 	if after != nil {
 		afterValue = string(after)
 	}
-	n, e := w.Exec(ctx, `INSERT INTO webauthn.effects(command_id,tenant_id,user_id,actor_id,purpose,record_id,fingerprint,ceremony_id,ceremony,before_credential,after_credential,anonymous_flow_id) VALUES($1,$2,NULLIF($3,''),$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,NULLIF($12,'')) ON CONFLICT DO NOTHING`, string(b.CommandID), string(b.TenantID), string(b.UserID), string(b.ActorID), b.OperationID, b.RecordID, fp[:], p.ceremony.ID, string(ceremony), beforeValue, afterValue, b.AnonymousFlowID)
+	recordID := b.RecordID
+	if p.securityKey {
+		// MFA completion has no parent record ID. The protocol effect still
+		// identifies its exact ceremony as metadata, never a competing command.
+		recordID = p.ceremony.ID
+	}
+	n, e := w.Exec(ctx, `INSERT INTO webauthn.effects(command_id,tenant_id,user_id,actor_id,purpose,record_id,fingerprint,ceremony_id,ceremony,before_credential,after_credential,anonymous_flow_id) VALUES($1,$2,NULLIF($3,''),$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,NULLIF($12,'')) ON CONFLICT DO NOTHING`, string(b.CommandID), string(b.TenantID), string(b.UserID), string(b.ActorID), b.OperationID, recordID, fp[:], p.ceremony.ID, string(ceremony), beforeValue, afterValue, b.AnonymousFlowID)
 	if e != nil {
 		return e
 	}

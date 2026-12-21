@@ -11,6 +11,10 @@ These explicit opaque participants do not independently commit, authenticate
 an identity or replace the parent's current authority and session workflow.
 Standalone store APIs retain their existing behavior.
 
+Explicit MFA owners can select [security-key participation](../docs/security-key-participation.md)
+without admitting primary passkey enrollment or standalone protocol commitment.
+That opt-in has its own forward migration; default histories remain unchanged.
+
 All native registration/signup, identified/preauthentication, discovery, update,
 session-enrollment and removal-assertion participants accept the root verifier's
 ES256, Ed25519 or RS256 profiles, including an explicit ordered allowlist containing

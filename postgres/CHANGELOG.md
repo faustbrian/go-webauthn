@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Add explicitly selected MFA security-key registration and identified assertion
+  participants under the existing parent coordinator. Preserve root protocol
+  verification, exact continuation/actor/browser attribution, reveal-once
+  challenge custody and original retry snapshots. Install the optional
+  `SecurityKeyMigrationSource` before selecting anonymous MFA effects; default
+  passkey profiles and installed history remain unchanged. The participant
+  alone neither activates a factor nor completes an authenticated session.
+
 - Retain the root verifier's opt-in packed-self attestation policy in existing
   ceremony and effect records. Real PostgreSQL consumer tests exercise selected
   ES256, Ed25519 and RS256 registration/assertion, restart, fail-closed denials,

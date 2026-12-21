@@ -6,6 +6,7 @@ require (
 	github.com/faustbrian/go-audit v1.0.0
 	github.com/faustbrian/go-audit/postgres v1.0.2-0.20261015062502-d62df280d85e
 	github.com/faustbrian/go-authorization/v3 v3.0.1-0.20261015052455-a55bbebb1060
+	github.com/faustbrian/go-capability/postgres/identity v0.0.0-20261015105007-401a89a5f012
 	github.com/faustbrian/go-clock v1.2.0
 	github.com/faustbrian/go-identity v0.0.0-20261215234454-565a6689f618
 	github.com/faustbrian/go-identity/postgres v0.0.0-20261215234454-565a6689f618
