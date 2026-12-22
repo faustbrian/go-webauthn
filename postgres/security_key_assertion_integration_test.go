@@ -17,6 +17,7 @@ import (
 	capabilitypg "github.com/faustbrian/go-capability/postgres/identity"
 	identity "github.com/faustbrian/go-identity"
 	kernel "github.com/faustbrian/go-identity/postgres"
+	database "github.com/faustbrian/go-postgres"
 	webauthn "github.com/faustbrian/go-webauthn"
 	webauthnpg "github.com/faustbrian/go-webauthn/postgres"
 )
@@ -97,10 +98,147 @@ func (s *securityKeyParentStore) FinalizeAssertion(ctx context.Context, input we
 	return c, result.Outcome, err
 }
 
+// securityKeyAssertionFixture is one genuine registered security key, an open
+// identified assertion path and one seeded MFA child on a fresh database.
 // Original primary/child admission is a labeled seeded fixture, not a new
-// verifier. Real WebAuthn signatures, public one-use participant and actual
-// native coordinator Apply/final Check/commit/rollback are exercised. This is
-// protocol-parent custody proof, not an authenticated-session/MFA service claim.
+// verifier. Real WebAuthn signatures, the public one-use participant and the
+// actual native coordinator Apply/final Check/commit/rollback are exercised.
+type securityKeyAssertionFixture struct {
+	ctx     context.Context
+	pool    *database.Pool
+	parent  *securityKeyParentStore
+	service webauthn.Service
+	handle  []byte
+	id      []byte
+	signer  *ecdsa.PrivateKey
+	child   kernel.CapabilityPlan
+}
+
+// securityKeyAssertionState is the committed protocol and child state that a
+// completion attempt may change.
+type securityKeyAssertionState struct {
+	version, uses, effects, consumed, consumedBy int
+	state                                        string
+}
+
+func newSecurityKeyAssertionFixture(t *testing.T) *securityKeyAssertionFixture {
+	t.Helper()
+	ctx, pool, config, native := nativeFixture(t)
+	preparation, err := (kernel.CounterPreparationMigrationSource{Base: kernel.AdmissionPreparationMigrationSource{
+		Base: kernel.PreparationMigrationSource{Base: kernel.MigrationSource{}, Version: 100}, Version: 101}, Version: 102}).Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range preparation[len(preparation)-3:] {
+		if _, err = pool.Raw().Exec(ctx, step.UpSQL()); err != nil {
+			t.Fatal("original preparation fixture history", err)
+		}
+	}
+	history, err := (webauthnpg.SecurityKeyMigrationSource{Version: 7}).Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Raw().Exec(ctx, history[0].UpSQL()); err != nil {
+		t.Fatal(err)
+	}
+	migration, err := fs.ReadFile(capabilitypg.Migrations(), "001_identity_one_use.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Raw().Exec(ctx, strings.Split(string(migration), "-- +migrations Down")[0]); err != nil {
+		t.Fatal(err)
+	}
+	childID, err := identity.NewCommandID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	flowID, err := identity.NewPreAuthTransactionID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &securityKeyAssertionFixture{ctx: ctx, pool: pool, handle: bytes.Repeat([]byte{4}, 32), id: []byte("selected-second-factor")}
+	f.parent = &securityKeyParentStore{Store: native, pool: pool, config: config,
+		scope: webauthnpg.SecurityKeyContinuationScope{ContinuationID: childID, PreAuthID: flowID}}
+	key, err := webauthn.NewChallengeDigestKey(bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.service, err = webauthn.New(webauthn.Config{TenantID: "tenant-a",
+		RelyingParty: webauthn.RelyingParty{ID: "example.com", Name: "Security keys", Origins: []string{"https://login.example.com"}, Version: 1},
+		ChallengeKey: key, MaximumDuration: 5 * time.Second}, webauthn.Dependencies{Store: f.parent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	options, err := f.service.BeginRegistration(ctx, webauthn.BeginRegistrationRequest{Context: f.fresh(t, "user-a"), UserHandle: f.handle, Origin: "https://login.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ceremony, _ := options.Ceremony()
+	challenge := optionChallenge(t, ctx, options.TransferJSON)
+	f.signer, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.service.VerifyRegistration(ctx, webauthn.VerifyRegistrationRequest{Context: f.fresh(t, "user-a"), CeremonyID: ceremony.ID,
+		Origin: "https://login.example.com", Response: registrationResponse(t, f.signer, f.id, challenge, 0x45, 1), ExpectedVersion: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var now time.Time
+	if err = pool.Raw().QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	f.child = kernel.CapabilityPlan{CapabilityID: string(childID), Purpose: "identity.mfa.complete", ReplayKeyVersion: 1,
+		ReplayDigest: [32]byte{4}, ProofFingerprint: [32]byte{5}, ExpiresAt: now.UTC().Truncate(time.Second).Add(time.Minute), MaxUses: 1}
+	_, err = pool.Raw().Exec(ctx, `INSERT INTO public.capability_identity_one_use(tenant_id,purpose,replay_key_version,replay_digest,capability_id,proof_fingerprint,expires_at,max_uses) VALUES('tenant-a',$1,$2,$3,$4,$5,$6,$7)`,
+		string(f.child.Purpose), f.child.ReplayKeyVersion, f.child.ReplayDigest[:], f.child.CapabilityID, f.child.ProofFingerprint[:], f.child.ExpiresAt, f.child.MaxUses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.parent.child = &f.child
+	return f
+}
+
+func (f *securityKeyAssertionFixture) fresh(t *testing.T, actor identity.ActorID) webauthn.CeremonyContext {
+	t.Helper()
+	id, err := identity.NewCommandID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return webauthn.CeremonyContext{CommandID: id, TenantID: "tenant-a", UserID: "user-a", ActorID: actor, CorrelationID: "security-key-final-check"}
+}
+
+// begin opens one identified assertion ceremony restricted to the enrolled key.
+func (f *securityKeyAssertionFixture) begin(t *testing.T) (string, string) {
+	t.Helper()
+	assertion, err := f.service.BeginAssertion(f.ctx, webauthn.BeginAssertionRequest{Context: f.fresh(t, "transport"), UserHandle: f.handle,
+		Origin: "https://login.example.com", AllowedCredentials: [][]byte{f.id}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ceremony, _ := assertion.Ceremony()
+	return ceremony.ID, optionChallenge(t, f.ctx, assertion.TransferJSON)
+}
+
+func (f *securityKeyAssertionFixture) request(t *testing.T, ceremonyID string, response []byte, credentialVersion uint64) webauthn.VerifyAssertionRequest {
+	t.Helper()
+	return webauthn.VerifyAssertionRequest{Context: f.fresh(t, "transport"), CeremonyID: ceremonyID,
+		Origin: "https://login.example.com", Response: response, ExpectedVersion: 1, ExpectedCredentialVersion: credentialVersion}
+}
+
+func (f *securityKeyAssertionFixture) read(t *testing.T, ceremonyID string, command identity.CommandID) securityKeyAssertionState {
+	t.Helper()
+	var s securityKeyAssertionState
+	err := f.pool.Raw().QueryRow(f.ctx, `SELECT c.version::integer,k.uses,k.state,(SELECT count(*) FROM webauthn.effects WHERE purpose='identity.mfa.security-key-assert-verify'),(SELECT count(*) FROM webauthn.ceremonies WHERE ceremony_id=$2 AND consumed_by IS NOT NULL),(SELECT count(*) FROM webauthn.ceremonies WHERE ceremony_id=$2 AND consumed_by=$3) FROM webauthn.credentials c CROSS JOIN public.capability_identity_one_use k WHERE c.credential_id=$1 AND k.capability_id=$4`,
+		f.id, ceremonyID, string(command), f.child.CapabilityID).Scan(&s.version, &s.uses, &s.state, &s.effects, &s.consumed, &s.consumedBy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// This is protocol-parent custody proof, not an authenticated-session/MFA
+// service claim.
 func TestSecurityKeyAssertionFinalCheckPostgres(t *testing.T) {
 	for _, deny := range []bool{false, true} {
 		name := "commit"
@@ -108,97 +246,12 @@ func TestSecurityKeyAssertionFinalCheckPostgres(t *testing.T) {
 			name = "final-check-denial"
 		}
 		t.Run(name, func(t *testing.T) {
-			ctx, pool, config, native := nativeFixture(t)
-			preparation, err := (kernel.CounterPreparationMigrationSource{Base: kernel.AdmissionPreparationMigrationSource{
-				Base: kernel.PreparationMigrationSource{Base: kernel.MigrationSource{}, Version: 100}, Version: 101}, Version: 102}).Load(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, step := range preparation[len(preparation)-3:] {
-				if _, err = pool.Raw().Exec(ctx, step.UpSQL()); err != nil {
-					t.Fatal("original preparation fixture history", err)
-				}
-			}
-			history, err := (webauthnpg.SecurityKeyMigrationSource{Version: 7}).Load(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err = pool.Raw().Exec(ctx, history[0].UpSQL()); err != nil {
-				t.Fatal(err)
-			}
-			migration, err := fs.ReadFile(capabilitypg.Migrations(), "001_identity_one_use.sql")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err = pool.Raw().Exec(ctx, strings.Split(string(migration), "-- +migrations Down")[0]); err != nil {
-				t.Fatal(err)
-			}
-			childID, err := identity.NewCommandID()
-			if err != nil {
-				t.Fatal(err)
-			}
-			flowID, err := identity.NewPreAuthTransactionID()
-			if err != nil {
-				t.Fatal(err)
-			}
-			parent := &securityKeyParentStore{Store: native, pool: pool, config: config,
-				scope: webauthnpg.SecurityKeyContinuationScope{ContinuationID: childID, PreAuthID: flowID}}
-			key, err := webauthn.NewChallengeDigestKey(bytes.Repeat([]byte{9}, 32))
-			if err != nil {
-				t.Fatal(err)
-			}
-			service, err := webauthn.New(webauthn.Config{TenantID: "tenant-a",
-				RelyingParty: webauthn.RelyingParty{ID: "example.com", Name: "Security keys", Origins: []string{"https://login.example.com"}, Version: 1},
-				ChallengeKey: key, MaximumDuration: 5 * time.Second}, webauthn.Dependencies{Store: parent})
-			if err != nil {
-				t.Fatal(err)
-			}
-			fresh := func(actor identity.ActorID) webauthn.CeremonyContext {
-				id, e := identity.NewCommandID()
-				if e != nil {
-					t.Fatal(e)
-				}
-				return webauthn.CeremonyContext{CommandID: id, TenantID: "tenant-a", UserID: "user-a", ActorID: actor, CorrelationID: "security-key-final-check"}
-			}
-			handle, id := bytes.Repeat([]byte{4}, 32), []byte("selected-second-factor")
-			options, err := service.BeginRegistration(ctx, webauthn.BeginRegistrationRequest{Context: fresh("user-a"), UserHandle: handle, Origin: "https://login.example.com"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			ceremony, _ := options.Ceremony()
-			challenge := optionChallenge(t, ctx, options.TransferJSON)
-			signer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = service.VerifyRegistration(ctx, webauthn.VerifyRegistrationRequest{Context: fresh("user-a"), CeremonyID: ceremony.ID,
-				Origin: "https://login.example.com", Response: registrationResponse(t, signer, id, challenge, 0x45, 1), ExpectedVersion: 1})
-			if err != nil {
-				t.Fatal(err)
-			}
-			assertion, err := service.BeginAssertion(ctx, webauthn.BeginAssertionRequest{Context: fresh("transport"), UserHandle: handle,
-				Origin: "https://login.example.com", AllowedCredentials: [][]byte{id}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			assertionCeremony, _ := assertion.Ceremony()
-			assertionChallenge := optionChallenge(t, ctx, assertion.TransferJSON)
-			var now time.Time
-			if err = pool.Raw().QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
-				t.Fatal(err)
-			}
-			child := kernel.CapabilityPlan{CapabilityID: string(childID), Purpose: "identity.mfa.complete", ReplayKeyVersion: 1,
-				ReplayDigest: [32]byte{4}, ProofFingerprint: [32]byte{5}, ExpiresAt: now.UTC().Truncate(time.Second).Add(time.Minute), MaxUses: 1}
-			_, err = pool.Raw().Exec(ctx, `INSERT INTO public.capability_identity_one_use(tenant_id,purpose,replay_key_version,replay_digest,capability_id,proof_fingerprint,expires_at,max_uses) VALUES('tenant-a',$1,$2,$3,$4,$5,$6,$7)`,
-				string(child.Purpose), child.ReplayKeyVersion, child.ReplayDigest[:], child.CapabilityID, child.ProofFingerprint[:], child.ExpiresAt, child.MaxUses)
-			if err != nil {
-				t.Fatal(err)
-			}
-			parent.child, parent.denyCheck = &child, deny
-			request := webauthn.VerifyAssertionRequest{Context: fresh("transport"), CeremonyID: assertionCeremony.ID,
-				Origin: "https://login.example.com", Response: assertionResponse(t, signer, id, handle, assertionChallenge, 0x05, 2),
-				ExpectedVersion: 1, ExpectedCredentialVersion: 1}
-			verified, verifyErr := service.VerifyAssertion(ctx, request)
+			f := newSecurityKeyAssertionFixture(t)
+			parent := f.parent
+			parent.denyCheck = deny
+			ceremonyID, challenge := f.begin(t)
+			request := f.request(t, ceremonyID, assertionResponse(t, f.signer, f.id, f.handle, challenge, 0x05, 2), 1)
+			verified, verifyErr := f.service.VerifyAssertion(f.ctx, request)
 			phase := parent.lastAssertion
 			if phase == nil {
 				t.Fatalf("genuine assertion did not reach root finalization: %v", verifyErr)
@@ -208,37 +261,85 @@ func TestSecurityKeyAssertionFinalCheckPostgres(t *testing.T) {
 				_ = errors.As(parent.lastError, &invalid)
 				t.Fatalf("genuine assertion did not survive original-owner final Check: %v; native %T %v field=%s; entered=%t apply-error=%T applied=%t final-accessor-denied=%t checked=%t", verifyErr, parent.lastError, parent.lastError, invalid.Field, phase.entered, phase.applyError, phase.applied, phase.accessorDenied, phase.checked)
 			}
-			var version, uses, effects, consumed int
-			var state string
-			read := func() {
-				err = pool.Raw().QueryRow(ctx, `SELECT c.version::integer,k.uses,k.state,(SELECT count(*) FROM webauthn.effects WHERE purpose='identity.mfa.security-key-assert-verify'),(SELECT count(*) FROM webauthn.ceremonies WHERE ceremony_id=$2 AND consumed_by=$3) FROM webauthn.credentials c CROSS JOIN public.capability_identity_one_use k WHERE c.credential_id=$1 AND k.capability_id=$4`,
-					id, assertionCeremony.ID, string(request.Context.CommandID), child.CapabilityID).Scan(&version, &uses, &state, &effects, &consumed)
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			read()
+			s := f.read(t, ceremonyID, request.Context.CommandID)
 			if deny {
-				if _, ok := verified.Credential(); verifyErr == nil || ok || version != 1 || uses != 0 || state != "released" || effects != 0 || consumed != 0 {
-					t.Fatal("forced final denial retained provisional protocol/child effects", verifyErr, version, uses, state, effects, consumed)
+				if _, ok := verified.Credential(); verifyErr == nil || ok || s.version != 1 || s.uses != 0 || s.state != "released" || s.effects != 0 || s.consumedBy != 0 {
+					t.Fatal("forced final denial retained provisional protocol/child effects", verifyErr, s)
 				}
 			} else {
-				if _, ok := verified.Credential(); verifyErr != nil || !ok || version != 2 || uses != 1 || state != "finalized" || effects != 1 || consumed != 1 {
-					t.Fatal("genuine assertion did not commit protocol and child together", verifyErr, version, uses, state, effects, consumed)
+				if _, ok := verified.Credential(); verifyErr != nil || !ok || s.version != 2 || s.uses != 1 || s.state != "finalized" || s.effects != 1 || s.consumedBy != 1 {
+					t.Fatal("genuine assertion did not commit protocol and child together", verifyErr, s)
 				}
 			}
 			parent.lastAssertion = nil
-			retry, retryErr := service.VerifyAssertion(ctx, request)
+			retry, retryErr := f.service.VerifyAssertion(f.ctx, request)
 			if _, ok := retry.Credential(); retryErr == nil || ok || parent.lastAssertion != nil && parent.lastAssertion.applied {
 				t.Fatal("exact retry re-executed assertion or returned fresh verified result", retryErr)
 			}
-			read()
-			if !deny && (version != 2 || uses != 1 || effects != 1 || consumed != 1) {
+			s = f.read(t, ceremonyID, request.Context.CommandID)
+			if !deny && (s.version != 2 || s.uses != 1 || s.effects != 1 || s.consumedBy != 1) {
 				t.Fatal("retry repeated committed protocol/child effects")
 			}
-			if deny && (version != 1 || uses != 0 || effects != 0 || consumed != 0) {
+			if deny && (s.version != 1 || s.uses != 0 || s.effects != 0 || s.consumedBy != 0) {
 				t.Fatal("retry revived denied completion")
 			}
 		})
 	}
+}
+
+// Main denial paths of the security-key second-factor final check: a wrong
+// signature, a stale (non-advancing) counter, a stale response from an earlier
+// ceremony and a replay of the committed response under a fresh command must
+// each be denied without a verified credential, credential version change,
+// child use, protocol effect or ceremony consumption beyond the one genuine
+// completion. A denied attempt must not burn the open ceremony for the genuine
+// key holder.
+func TestSecurityKeyAssertionDenialPostgres(t *testing.T) {
+	f := newSecurityKeyAssertionFixture(t)
+	unchanged := securityKeyAssertionState{version: 1, state: "issued"}
+	deny := func(t *testing.T, name string, request webauthn.VerifyAssertionRequest, want securityKeyAssertionState) {
+		t.Helper()
+		f.parent.lastAssertion = nil
+		verified, err := f.service.VerifyAssertion(f.ctx, request)
+		var denied webauthn.Denied
+		if _, ok := verified.Credential(); !errors.As(err, &denied) || ok {
+			t.Fatalf("%s was not denied: %T %v", name, err, err)
+		}
+		if f.parent.lastAssertion != nil && f.parent.lastAssertion.applied {
+			t.Fatalf("%s reached protected Apply", name)
+		}
+		if got := f.read(t, request.CeremonyID, request.Context.CommandID); got.version != want.version || got.uses != want.uses || got.state != want.state || got.effects != want.effects || got.consumed != want.consumed || got.consumedBy != 0 {
+			t.Fatalf("%s changed committed state: got %+v want %+v", name, got, want)
+		}
+	}
+
+	ceremonyID, challenge := f.begin(t)
+	attacker, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deny(t, "wrong signature", f.request(t, ceremonyID, assertionResponse(t, attacker, f.id, f.handle, challenge, 0x05, 2), 1), unchanged)
+	deny(t, "stale counter", f.request(t, ceremonyID, assertionResponse(t, f.signer, f.id, f.handle, challenge, 0x05, 1), 1), unchanged)
+	other, _ := f.begin(t)
+	deny(t, "response for another ceremony", f.request(t, other, assertionResponse(t, f.signer, f.id, f.handle, challenge, 0x05, 2), 1), unchanged)
+
+	genuine := assertionResponse(t, f.signer, f.id, f.handle, challenge, 0x05, 2)
+	request := f.request(t, ceremonyID, genuine, 1)
+	if verified, err := f.service.VerifyAssertion(f.ctx, request); err != nil {
+		t.Fatal("genuine assertion after denied attempts", err)
+	} else if _, ok := verified.Credential(); !ok {
+		t.Fatal("genuine assertion after denied attempts returned no credential")
+	}
+	committed := securityKeyAssertionState{version: 2, uses: 1, state: "finalized", effects: 1, consumed: 1}
+	if got := f.read(t, ceremonyID, request.Context.CommandID); got.version != 2 || got.uses != 1 || got.state != "finalized" || got.effects != 1 || got.consumedBy != 1 {
+		t.Fatalf("genuine completion did not commit once: %+v", got)
+	}
+
+	deny(t, "replay under fresh command", f.request(t, ceremonyID, genuine, 2), committed)
+	deny(t, "replay with stale credential version", f.request(t, ceremonyID, genuine, 1), committed)
+	next, nextChallenge := f.begin(t)
+	staleNext := committed
+	staleNext.consumed = 0
+	deny(t, "stale response on new ceremony", f.request(t, next, genuine, 2), staleNext)
+	deny(t, "stale counter on new ceremony", f.request(t, next, assertionResponse(t, f.signer, f.id, f.handle, nextChallenge, 0x05, 2), 2), staleNext)
 }
