@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Require `github.com/faustbrian/go-identifier/v3` v3.0.0 instead of v2. The
+  public API is unchanged.
+
 - Add an explicit packed-self attestation profile with exact credential-key
   algorithm/signature verification, frozen ceremony/digest policy and direct
   conveyance. None fallback, certificate/ECDAA trust and unknown statements
