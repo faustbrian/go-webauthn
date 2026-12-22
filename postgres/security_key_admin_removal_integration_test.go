@@ -244,14 +244,17 @@ func TestSecurityKeyAdminRemovalPostgres(t *testing.T) {
 		}
 	})
 
-	// A primary passkey carries no MFA security-key registration provenance, and a
-	// resident-key registration effect is not security-key provenance either.
+	// A primary passkey carries no MFA security-key registration provenance, a
+	// resident-key registration effect is not security-key provenance either,
+	// and neither is a non-resident effect of another purpose: removing the
+	// purpose predicate from both Apply and Check makes that last case fail.
 	t.Run("primary-passkey-fenced-out", func(t *testing.T) {
 		f := newSecurityKeyAssertionFixture(t)
 		for _, c := range []struct {
 			name, id string
 			effect   bool
-		}{{"no-security-key-effect", "primary-passkey", false}, {"resident-key-effect", "resident-passkey", true}} {
+			purpose  string
+		}{{"no-security-key-effect", "primary-passkey", false, ""}, {"resident-key-effect", "resident-passkey", true, ""}, {"passkey-purpose-effect", "purpose-passkey", true, "identity.passkey.register-verify"}} {
 			tx, err := f.pool.Raw().Begin(f.ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -272,7 +275,7 @@ func TestSecurityKeyAdminRemovalPostgres(t *testing.T) {
 			if c.effect {
 				statements = append(statements,
 					statement{`CREATE TEMP TABLE cloned_effect ON COMMIT DROP AS SELECT * FROM webauthn.effects WHERE purpose='identity.mfa.security-key-register-verify' AND after_credential->>'ID'=encode($1,'base64')`, []any{f.id}},
-					statement{`UPDATE cloned_effect SET command_id=$2,after_credential=jsonb_set(after_credential,'{ID}',to_jsonb(encode($1,'base64'))),ceremony=jsonb_set(ceremony,'{Intent,ResidentKeyRequired}','true'::jsonb)`, []any{[]byte(c.id), string(effectCommand)}},
+					statement{`UPDATE cloned_effect SET command_id=$2,after_credential=jsonb_set(after_credential,'{ID}',to_jsonb(encode($1,'base64'))),ceremony=CASE WHEN $3='' THEN jsonb_set(ceremony,'{Intent,ResidentKeyRequired}','true'::jsonb) ELSE ceremony END,purpose=CASE WHEN $3='' THEN purpose ELSE $3 END`, []any{[]byte(c.id), string(effectCommand), c.purpose}},
 					statement{`INSERT INTO webauthn.effects SELECT * FROM cloned_effect`, nil})
 			}
 			for _, st := range statements {
