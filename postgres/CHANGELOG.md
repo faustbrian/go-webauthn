@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add `SecurityKeyAdminRemoval`, a protocol participant for the exact
+  administrative MFA reset parent (`identity.admin.mfa-reset`, a distinct
+  administrator actor, the `factor.reset.v1` lifecycle). In the parent's Work it
+  erases the target user's security-key public key under a terminal successor
+  version, records one effect and repeats both in the final Check, so the key
+  can no longer verify. No migration is needed.
+
 - Add explicitly selected MFA security-key registration and identified assertion
   participants under the existing parent coordinator. Preserve root protocol
   verification, exact continuation/actor/browser attribution, reveal-once

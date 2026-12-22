@@ -1,0 +1,248 @@
+package postgres
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+
+	"github.com/faustbrian/go-authorization/v3"
+	identity "github.com/faustbrian/go-identity"
+	kernel "github.com/faustbrian/go-identity/postgres"
+	webauthn "github.com/faustbrian/go-webauthn"
+)
+
+// SecurityKeyAdminRemovalRequest names the security-key protocol credential an
+// approved administrative MFA reset revokes. Context is the reset command: the
+// target user, the distinct administrator actor and the original correlation.
+// It is not approval, proof or authority to reset; the MFA parent owns those.
+type SecurityKeyAdminRemovalRequest struct {
+	Context      webauthn.CeremonyContext
+	RPID         string
+	CredentialID []byte
+}
+
+// Format hides correlated scope and credential identifiers.
+func (SecurityKeyAdminRemovalRequest) Format(s fmt.State, _ rune) {
+	_, _ = s.Write([]byte("webauthnpostgres.SecurityKeyAdminRemovalRequest(redacted)"))
+}
+
+// SecurityKeyAdminRemoval is a serial-use protocol participant in the exact
+// administrative MFA reset parent's sole Work. It erases the named security
+// key's public verification key under a terminal successor version, so no
+// later assertion can verify, and records one protocol effect. It owns no
+// transaction, approval, factor or session authority. Every returned error
+// must abort the parent's complete Work. Copies share invocation state.
+type SecurityKeyAdminRemoval struct{ state *securityKeyAdminRemovalState }
+type securityKeyAdminRemovalState struct {
+	store         *Store
+	request       SecurityKeyAdminRemovalRequest
+	command       identity.Command
+	binding       identity.CommandBinding
+	before, after []byte
+	version       uint64
+	fingerprint   [32]byte
+	applied       bool
+}
+
+// SecurityKeyAdminRemoval admits one bounded immutable request without IO. The
+// administrator must differ from the target user; there is no anonymous flow.
+func (s *Store) SecurityKeyAdminRemoval(input SecurityKeyAdminRemovalRequest) (*SecurityKeyAdminRemoval, error) {
+	c := input.Context
+	if _, err := identity.ParseCommandID(string(c.CommandID)); !s.usable() || err != nil || c.TenantID == "" || c.UserID == "" || c.ActorID == "" || string(c.ActorID) == string(c.UserID) || c.AnonymousFlowID != "" || c.CorrelationID == "" ||
+		input.RPID == "" || len(input.RPID) > 253 || strings.TrimSpace(input.RPID) != input.RPID || len(input.CredentialID) == 0 || len(input.CredentialID) > 1024 {
+		return nil, webauthn.Invalid{Field: "security_key_admin_removal"}
+	}
+	input.CredentialID = bytes.Clone(input.CredentialID)
+	return &SecurityKeyAdminRemoval{state: &securityKeyAdminRemovalState{store: s, request: input}}, nil
+}
+
+func securityKeyAdminResetOperation() identity.FeatureOperation {
+	return identity.FeatureOperation{Owner: "identity/mfa", OperationID: "identity.admin.mfa-reset", SchemaID: "mfa-admin-reset", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired}
+}
+
+// Validate checks the exact administrative reset operation, MFA contributor,
+// factor-reset lifecycle and administrator/target binding without IO.
+func (p *SecurityKeyAdminRemoval) Validate(c identity.Command, plan kernel.CommandPlan) error {
+	if p == nil || p.state == nil {
+		return webauthn.Invalid{Field: "security_key_admin_removal"}
+	}
+	s, ok := c.Feature()
+	l := plan.Lifecycle
+	if !ok || s.Operation != securityKeyAdminResetOperation() || plan.Feature == nil || plan.Feature.Operation != s.Operation || plan.Feature.Contributor != securityKeyDescriptor() ||
+		l == nil || l.EventType != "factor.reset.v1" || l.EventIndex != 0 || l.BeforeVersion == 0 || l.BeforeVersion == math.MaxUint64 || l.AfterVersion != l.BeforeVersion+1 {
+		return webauthn.Invalid{Field: "security_key_admin_removal_parent"}
+	}
+	b, scope := s.Binding, p.state.request.Context
+	if b.CommandID != scope.CommandID || b.TenantID != scope.TenantID || b.UserID != scope.UserID || b.ActorID != scope.ActorID || b.ActorKind != authorization.SubjectUser ||
+		string(b.ActorID) == string(b.UserID) || b.AnonymousFlowID != "" || b.RecordID != string(b.UserID) || b.CorrelationID != scope.CorrelationID {
+		return webauthn.Denied{}
+	}
+	return nil
+}
+
+func (p *SecurityKeyAdminRemoval) bind(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, c identity.Command, apply bool) error {
+	if p == nil || p.state == nil || ctx == nil || owner == nil {
+		return webauthn.Invalid{Field: "security_key_admin_removal_work"}
+	}
+	if apply {
+		if err := w.RequireFeatureCommand(ctx, owner, c); err != nil {
+			return err
+		}
+	}
+	b, f, l, err := w.FeatureScope(owner)
+	if err != nil {
+		return err
+	}
+	if err = p.Validate(c, kernel.CommandPlan{Feature: &f, Lifecycle: &l}); err != nil {
+		return err
+	}
+	if apply {
+		if p.state.command != (identity.Command{}) {
+			return webauthn.Conflict{}
+		}
+		p.state.command, p.state.binding = c, b
+	} else if p.state.command != c || p.state.binding != b {
+		return webauthn.Conflict{}
+	}
+	return nil
+}
+
+// Apply locks the target user's exact live credential and replaces its record
+// with a terminal successor without a public key; RP-wide credential and handle
+// reservations remain so the key cannot be re-registered as the same identity.
+// An absent or already revoked credential denies rather than reporting success.
+func (p *SecurityKeyAdminRemoval) Apply(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, c identity.Command) error {
+	if p == nil || p.state == nil || p.state.applied {
+		return webauthn.Invalid{Field: "security_key_admin_removal"}
+	}
+	if err := p.bind(ctx, w, owner, c, true); err != nil {
+		return err
+	}
+	s, r := p.state, p.state.request
+	rows, err := w.Query(ctx, `SELECT record,version::text FROM webauthn.credentials WHERE rp_id=$1 AND credential_id=$2 AND tenant_id=$3 AND user_id=$4 FOR UPDATE`, r.RPID, r.CredentialID, string(r.Context.TenantID), string(r.Context.UserID))
+	if err != nil {
+		return err
+	}
+	if !rows.Next() {
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		return webauthn.Denied{}
+	}
+	var version string
+	err = rows.Scan(&s.before, &version)
+	if rows.Next() {
+		err = webauthn.Unavailable{}
+	}
+	rowErr := rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	if rowErr != nil {
+		return rowErr
+	}
+	var before webauthn.Credential
+	if len(s.before) > 32768 || json.Unmarshal(s.before, &before) != nil || before.TenantID != r.Context.TenantID || before.UserID != r.Context.UserID || before.RPID != r.RPID ||
+		!bytes.Equal(before.ID, r.CredentialID) || len(before.PublicKey) == 0 || before.Version == 0 || before.Version >= math.MaxUint64-1 || version != strconv.FormatUint(before.Version, 10) {
+		return webauthn.Denied{}
+	}
+	after := before
+	after.PublicKey = nil
+	after.Version++
+	if s.after, err = json.Marshal(after); err != nil {
+		return webauthn.Unavailable{}
+	}
+	s.version = after.Version
+	n, err := w.Exec(ctx, `UPDATE webauthn.credentials SET version=$1::numeric,record=$2::jsonb WHERE rp_id=$3 AND credential_id=$4 AND tenant_id=$5 AND user_id=$6 AND version=$7::numeric AND record=$8::jsonb`,
+		strconv.FormatUint(after.Version, 10), string(s.after), r.RPID, r.CredentialID, string(r.Context.TenantID), string(r.Context.UserID), version, string(s.before))
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return webauthn.Conflict{}
+	}
+	b, fp, _, err := w.FeatureCommandIdentity(owner)
+	if err != nil || b != s.binding {
+		return webauthn.Invalid{Field: "security_key_admin_removal_custody"}
+	}
+	s.fingerprint = fp
+	n, err = w.Exec(ctx, `INSERT INTO webauthn.effects(command_id,tenant_id,user_id,actor_id,purpose,record_id,fingerprint,ceremony_id,ceremony,before_credential,after_credential) VALUES($1,$2,$3,$4,$5,$6,$7,'','null'::jsonb,$8::jsonb,$9::jsonb) ON CONFLICT DO NOTHING`,
+		string(b.CommandID), string(b.TenantID), string(b.UserID), string(b.ActorID), b.OperationID, b.RecordID, fp[:], string(s.before), string(s.after))
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return webauthn.Conflict{}
+	}
+	s.applied = true
+	return p.Check(ctx, w, owner, c)
+}
+
+// Check repeats the exact terminal successor and its effect in the parent's
+// final precommit, so another staged write cannot restore the erased key.
+func (p *SecurityKeyAdminRemoval) Check(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, c identity.Command) error {
+	if err := p.bind(ctx, w, owner, c, false); err != nil {
+		return err
+	}
+	s, r := p.state, p.state.request
+	if !s.applied {
+		return webauthn.Denied{}
+	}
+	rows, err := w.Query(ctx, `SELECT 1 FROM webauthn.credentials c WHERE c.rp_id=$1 AND c.credential_id=$2 AND c.tenant_id=$3 AND c.user_id=$4 AND c.version=$5::numeric AND c.record=$6::jsonb AND EXISTS(SELECT 1 FROM webauthn.effects e WHERE e.command_id=$7 AND e.tenant_id=$3 AND e.user_id=$4 AND e.actor_id=$8 AND e.purpose=$9 AND e.record_id=$10 AND e.fingerprint=$11 AND e.ceremony_id='' AND e.before_credential=$12::jsonb AND e.after_credential=$6::jsonb AND e.anonymous_flow_id IS NULL)`,
+		r.RPID, r.CredentialID, string(r.Context.TenantID), string(r.Context.UserID), strconv.FormatUint(s.version, 10), string(s.after), string(s.binding.CommandID), string(s.binding.ActorID), s.binding.OperationID, s.binding.RecordID, s.fingerprint[:], string(s.before))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err = rows.Err(); err != nil {
+			return err
+		}
+		return webauthn.Denied{}
+	}
+	return rows.Err()
+}
+
+// Recover reports only the original command's retained protocol effect: none
+// proves this command did not remove; one beside a pending journal is Unknown.
+func (p *SecurityKeyAdminRemoval) Recover(ctx context.Context, w kernel.RecoveryWork, owner kernel.FeatureExecutionContributor) (kernel.RecoveryStatus, error) {
+	if p == nil || p.state == nil || !p.state.store.usable() || ctx == nil {
+		return kernel.RecoveryUnknown, webauthn.Invalid{Field: "security_key_admin_removal_recovery"}
+	}
+	b, f, l, err := w.FeatureScope(owner)
+	if err != nil {
+		return kernel.RecoveryUnknown, err
+	}
+	if f.Contributor != securityKeyDescriptor() || f.Operation != securityKeyAdminResetOperation() || b.ActorKind != authorization.SubjectUser || string(b.ActorID) == string(b.UserID) || b.AnonymousFlowID != "" || l.EventType != "factor.reset.v1" || l.BeforeVersion == 0 || l.BeforeVersion == math.MaxUint64 || l.AfterVersion != l.BeforeVersion+1 {
+		return kernel.RecoveryUnknown, webauthn.Denied{}
+	}
+	rows, err := w.Query(ctx, `SELECT 1 FROM webauthn.effects WHERE command_id=$1`, string(b.CommandID))
+	if err != nil {
+		return kernel.RecoveryUnknown, err
+	}
+	defer rows.Close()
+	if rows.Next() {
+		return kernel.RecoveryUnknown, nil
+	}
+	if err = rows.Err(); err != nil {
+		return kernel.RecoveryUnknown, err
+	}
+	return kernel.RecoveryNotCommitted, nil
+}
+
+// Format hides original input and invocation state.
+func (SecurityKeyAdminRemoval) Format(s fmt.State, _ rune) {
+	_, _ = s.Write([]byte("webauthnpostgres.SecurityKeyAdminRemoval(redacted)"))
+}
+
+// MarshalJSON prevents accidental export of provisional invocation state.
+func (SecurityKeyAdminRemoval) MarshalJSON() ([]byte, error) {
+	return nil, webauthn.Invalid{Field: "security_key_admin_removal"}
+}
