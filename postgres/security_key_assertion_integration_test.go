@@ -184,19 +184,28 @@ func newSecurityKeyAssertionFixture(t *testing.T) *securityKeyAssertionFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.child = f.issueChild(t, childID, 4)
+	return f
+}
+
+// issueChild seeds one MFA completion child and selects it, with its own
+// continuation scope, for the next assertion finalization.
+func (f *securityKeyAssertionFixture) issueChild(t *testing.T, id identity.CommandID, digest byte) kernel.CapabilityPlan {
+	t.Helper()
 	var now time.Time
-	if err = pool.Raw().QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
 		t.Fatal(err)
 	}
-	f.child = kernel.CapabilityPlan{CapabilityID: string(childID), Purpose: "identity.mfa.complete", ReplayKeyVersion: 1,
-		ReplayDigest: [32]byte{4}, ProofFingerprint: [32]byte{5}, ExpiresAt: now.UTC().Truncate(time.Second).Add(time.Minute), MaxUses: 1}
-	_, err = pool.Raw().Exec(ctx, `INSERT INTO public.capability_identity_one_use(tenant_id,purpose,replay_key_version,replay_digest,capability_id,proof_fingerprint,expires_at,max_uses) VALUES('tenant-a',$1,$2,$3,$4,$5,$6,$7)`,
-		string(f.child.Purpose), f.child.ReplayKeyVersion, f.child.ReplayDigest[:], f.child.CapabilityID, f.child.ProofFingerprint[:], f.child.ExpiresAt, f.child.MaxUses)
+	child := kernel.CapabilityPlan{CapabilityID: string(id), Purpose: "identity.mfa.complete", ReplayKeyVersion: 1,
+		ReplayDigest: [32]byte{digest}, ProofFingerprint: [32]byte{5}, ExpiresAt: now.UTC().Truncate(time.Second).Add(time.Minute), MaxUses: 1}
+	_, err := f.pool.Raw().Exec(f.ctx, `INSERT INTO public.capability_identity_one_use(tenant_id,purpose,replay_key_version,replay_digest,capability_id,proof_fingerprint,expires_at,max_uses) VALUES('tenant-a',$1,$2,$3,$4,$5,$6,$7)`,
+		string(child.Purpose), child.ReplayKeyVersion, child.ReplayDigest[:], child.CapabilityID, child.ProofFingerprint[:], child.ExpiresAt, child.MaxUses)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.parent.child = &f.child
-	return f
+	f.parent.scope.ContinuationID = id
+	f.parent.child = &child
+	return child
 }
 
 func (f *securityKeyAssertionFixture) fresh(t *testing.T, actor identity.ActorID) webauthn.CeremonyContext {
@@ -287,13 +296,14 @@ func TestSecurityKeyAssertionFinalCheckPostgres(t *testing.T) {
 	}
 }
 
-// Main denial paths of the security-key second-factor final check: a wrong
-// signature, a stale (non-advancing) counter, a stale response from an earlier
-// ceremony and a replay of the committed response under a fresh command must
-// each be denied without a verified credential, credential version change,
-// child use, protocol effect or ceremony consumption beyond the one genuine
-// completion. A denied attempt must not burn the open ceremony for the genuine
-// key holder.
+// Service-level protocol denials around the security-key second-factor
+// assertion: a wrong signature, a non-advancing counter, a response bound to
+// another ceremony, a stale credential version and a stale response on a new
+// ceremony are each denied by the WebAuthn service before the MFA parent's
+// finalization runs, without a credential version change, child use, protocol
+// effect or ceremony consumption. A denied attempt must not burn the open
+// ceremony for the genuine key holder. Ceremony one-use is proven separately by
+// TestSecurityKeyAssertionCeremonyReplayPostgres.
 func TestSecurityKeyAssertionDenialPostgres(t *testing.T) {
 	f := newSecurityKeyAssertionFixture(t)
 	unchanged := securityKeyAssertionState{version: 1, state: "issued"}
@@ -305,8 +315,8 @@ func TestSecurityKeyAssertionDenialPostgres(t *testing.T) {
 		if _, ok := verified.Credential(); !errors.As(err, &denied) || ok {
 			t.Fatalf("%s was not denied: %T %v", name, err, err)
 		}
-		if f.parent.lastAssertion != nil && f.parent.lastAssertion.applied {
-			t.Fatalf("%s reached protected Apply", name)
+		if f.parent.lastAssertion != nil {
+			t.Fatalf("%s reached MFA parent finalization", name)
 		}
 		if got := f.read(t, request.CeremonyID, request.Context.CommandID); got.version != want.version || got.uses != want.uses || got.state != want.state || got.effects != want.effects || got.consumed != want.consumed || got.consumedBy != 0 {
 			t.Fatalf("%s changed committed state: got %+v want %+v", name, got, want)
@@ -330,16 +340,60 @@ func TestSecurityKeyAssertionDenialPostgres(t *testing.T) {
 	} else if _, ok := verified.Credential(); !ok {
 		t.Fatal("genuine assertion after denied attempts returned no credential")
 	}
-	committed := securityKeyAssertionState{version: 2, uses: 1, state: "finalized", effects: 1, consumed: 1}
 	if got := f.read(t, ceremonyID, request.Context.CommandID); got.version != 2 || got.uses != 1 || got.state != "finalized" || got.effects != 1 || got.consumedBy != 1 {
 		t.Fatalf("genuine completion did not commit once: %+v", got)
 	}
 
-	deny(t, "replay under fresh command", f.request(t, ceremonyID, genuine, 2), committed)
-	deny(t, "replay with stale credential version", f.request(t, ceremonyID, genuine, 1), committed)
 	next, nextChallenge := f.begin(t)
-	staleNext := committed
-	staleNext.consumed = 0
-	deny(t, "stale response on new ceremony", f.request(t, next, genuine, 2), staleNext)
-	deny(t, "stale counter on new ceremony", f.request(t, next, assertionResponse(t, f.signer, f.id, f.handle, nextChallenge, 0x05, 2), 2), staleNext)
+	open := securityKeyAssertionState{version: 2, uses: 1, state: "finalized", effects: 1}
+	deny(t, "stale credential version", f.request(t, next, assertionResponse(t, f.signer, f.id, f.handle, nextChallenge, 0x05, 3), 1), open)
+	deny(t, "stale response on new ceremony", f.request(t, next, genuine, 2), open)
+	deny(t, "stale counter on new ceremony", f.request(t, next, assertionResponse(t, f.signer, f.id, f.handle, nextChallenge, 0x05, 2), 2), open)
+}
+
+// Ceremony one-use is the decisive replay guard: for a backup-eligible key a
+// non-advancing counter is only a risk signal, so an otherwise valid freshly
+// signed (advancing) response against the already consumed ceremony, under a
+// fresh command, MFA scope and child, must reach the parent finalization and
+// be refused by the protocol phase's one-use ceremony consumption, rolling back
+// the new child and leaving the committed credential unchanged.
+func TestSecurityKeyAssertionCeremonyReplayPostgres(t *testing.T) {
+	f := newSecurityKeyAssertionFixture(t)
+	ceremonyID, challenge := f.begin(t)
+	request := f.request(t, ceremonyID, assertionResponse(t, f.signer, f.id, f.handle, challenge, 0x05, 2), 1)
+	if verified, err := f.service.VerifyAssertion(f.ctx, request); err != nil {
+		t.Fatal("genuine assertion", err)
+	} else if _, ok := verified.Credential(); !ok {
+		t.Fatal("genuine assertion returned no credential")
+	}
+	childID, err := identity.NewCommandID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayChild := f.issueChild(t, childID, 6)
+	f.parent.lastAssertion = nil
+	replay := f.request(t, ceremonyID, assertionResponse(t, f.signer, f.id, f.handle, challenge, 0x05, 3), 2)
+	verified, err := f.service.VerifyAssertion(f.ctx, replay)
+	if _, ok := verified.Credential(); err == nil || ok {
+		t.Fatal("consumed ceremony replay was verified", err)
+	}
+	phase := f.parent.lastAssertion
+	if phase == nil || !phase.entered || phase.applied {
+		t.Fatalf("replay was not refused inside protected Apply: %+v", phase)
+	}
+	var forbidden identity.ForbiddenError
+	if !errors.As(phase.applyError, &forbidden) {
+		t.Fatalf("replay Apply failed for another reason: %T %v", phase.applyError, phase.applyError)
+	}
+	if got := f.read(t, ceremonyID, replay.Context.CommandID); got.version != 2 || got.uses != 1 || got.state != "finalized" || got.effects != 1 || got.consumed != 1 || got.consumedBy != 0 {
+		t.Fatalf("replay changed committed protocol state: %+v", got)
+	}
+	var uses int
+	var state string
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT uses,state FROM public.capability_identity_one_use WHERE capability_id=$1`, replayChild.CapabilityID).Scan(&uses, &state); err != nil {
+		t.Fatal(err)
+	}
+	if uses != 0 || state != "released" {
+		t.Fatal("replay consumed or retained the fresh MFA child", uses, state)
+	}
 }
