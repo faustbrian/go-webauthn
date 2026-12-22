@@ -52,6 +52,39 @@ func TestSecurityKeyAdminRemovalRequiresDistinctAdministratorAndExactParent(t *t
 			t.Fatal("foreign lifecycle admitted:", name)
 		}
 	}
+	for name, changed := range map[string]identity.FeatureOperation{
+		"other operation":  {Owner: "identity/mfa", OperationID: "identity.mfa.disable", SchemaID: "mfa-disable", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired},
+		"assertion parent": {Owner: "identity/mfa", OperationID: "identity.mfa.security-key-assert-verify", SchemaID: "mfa-admin-reset", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired},
+		"other schema":     {Owner: "identity/mfa", OperationID: "identity.admin.mfa-reset", SchemaID: "mfa-admin-reset-v2", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired},
+	} {
+		cb := b
+		cb.OperationID, cb.SchemaID = changed.OperationID, changed.SchemaID
+		other, err := identity.NewFeatureCommand(identity.FeatureCommandSpec{Binding: cb, Operation: changed})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := removal.Validate(other, kernel.CommandPlan{Feature: &kernel.FeatureRegistration{Contributor: securityKeyDescriptor(), Operation: changed}, Lifecycle: &life}); err == nil {
+			t.Fatal("foreign operation under the MFA contributor admitted:", name)
+		}
+	}
+	for name, mutate := range map[string]func(*identity.CommandBinding){
+		"record":      func(b *identity.CommandBinding) { b.RecordID = "other" },
+		"service":     func(b *identity.CommandBinding) { b.ActorKind = authorization.SubjectServiceAccount },
+		"tenant":      func(b *identity.CommandBinding) { b.TenantID = "tenant-b" },
+		"user":        func(b *identity.CommandBinding) { b.UserID, b.RecordID = "user-b", "user-b" },
+		"actor":       func(b *identity.CommandBinding) { b.ActorID = "admin-b" },
+		"correlation": func(b *identity.CommandBinding) { b.CorrelationID = "other" },
+	} {
+		cb := b
+		mutate(&cb)
+		other, err := identity.NewFeatureCommand(identity.FeatureCommandSpec{Binding: cb, Operation: op})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := removal.Validate(other, plan); err == nil {
+			t.Fatal("foreign parent binding admitted:", name)
+		}
+	}
 	foreign := *plan.Feature
 	foreign.Contributor.Owner = "passkey"
 	if err := removal.Validate(command, kernel.CommandPlan{Feature: &foreign, Lifecycle: &life}); err == nil {

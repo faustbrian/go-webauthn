@@ -3,6 +3,7 @@ package postgres
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -111,6 +112,18 @@ func (p *SecurityKeyAdminRemoval) bind(ctx context.Context, w kernel.Work, owner
 	return nil
 }
 
+// A security key is identified by its own registration provenance: the MFA
+// register-verify effect whose verified credential still matches the current
+// record and whose ceremony did not require a resident key. A primary passkey
+// never carries that effect, so it can never be erased under an MFA reset.
+const securityKeyAdminRemovalLockSQL = `SELECT c.record,c.version::text FROM webauthn.credentials c
+WHERE c.rp_id=$1 AND c.credential_id=$2 AND c.tenant_id=$3 AND c.user_id=$4 AND COALESCE(c.record->>'PublicKey','')<>''
+AND EXISTS(SELECT 1 FROM webauthn.effects e WHERE e.tenant_id=c.tenant_id AND e.user_id=c.user_id AND e.anonymous_flow_id IS NULL
+ AND e.purpose='identity.mfa.security-key-register-verify' AND e.before_credential IS NULL AND e.after_credential->>'ID'=$5
+ AND e.after_credential->'PublicKey'=c.record->'PublicKey' AND e.after_credential->'Algorithm'=c.record->'Algorithm'
+ AND e.ceremony->'Intent'->>'Kind'='create' AND COALESCE(e.ceremony->'Intent'->>'ResidentKeyRequired','false')='false')
+FOR UPDATE OF c`
+
 // Apply locks the target user's exact live credential and replaces its record
 // with a terminal successor without a public key; RP-wide credential and handle
 // reservations remain so the key cannot be re-registered as the same identity.
@@ -123,7 +136,7 @@ func (p *SecurityKeyAdminRemoval) Apply(ctx context.Context, w kernel.Work, owne
 		return err
 	}
 	s, r := p.state, p.state.request
-	rows, err := w.Query(ctx, `SELECT record,version::text FROM webauthn.credentials WHERE rp_id=$1 AND credential_id=$2 AND tenant_id=$3 AND user_id=$4 FOR UPDATE`, r.RPID, r.CredentialID, string(r.Context.TenantID), string(r.Context.UserID))
+	rows, err := w.Query(ctx, securityKeyAdminRemovalLockSQL, r.RPID, r.CredentialID, string(r.Context.TenantID), string(r.Context.UserID), base64.StdEncoding.EncodeToString(r.CredentialID))
 	if err != nil {
 		return err
 	}
@@ -195,8 +208,11 @@ func (p *SecurityKeyAdminRemoval) Check(ctx context.Context, w kernel.Work, owne
 	if !s.applied {
 		return webauthn.Denied{}
 	}
-	rows, err := w.Query(ctx, `SELECT 1 FROM webauthn.credentials c WHERE c.rp_id=$1 AND c.credential_id=$2 AND c.tenant_id=$3 AND c.user_id=$4 AND c.version=$5::numeric AND c.record=$6::jsonb AND EXISTS(SELECT 1 FROM webauthn.effects e WHERE e.command_id=$7 AND e.tenant_id=$3 AND e.user_id=$4 AND e.actor_id=$8 AND e.purpose=$9 AND e.record_id=$10 AND e.fingerprint=$11 AND e.ceremony_id='' AND e.before_credential=$12::jsonb AND e.after_credential=$6::jsonb AND e.anonymous_flow_id IS NULL)`,
-		r.RPID, r.CredentialID, string(r.Context.TenantID), string(r.Context.UserID), strconv.FormatUint(s.version, 10), string(s.after), string(s.binding.CommandID), string(s.binding.ActorID), s.binding.OperationID, s.binding.RecordID, s.fingerprint[:], string(s.before))
+	rows, err := w.Query(ctx, `SELECT 1 FROM webauthn.credentials c WHERE c.rp_id=$1 AND c.credential_id=$2 AND c.tenant_id=$3 AND c.user_id=$4 AND c.version=$5::numeric AND c.record=$6::jsonb
+AND EXISTS(SELECT 1 FROM webauthn.effects e WHERE e.command_id=$7 AND e.tenant_id=$3 AND e.user_id=$4 AND e.actor_id=$8 AND e.purpose=$9 AND e.record_id=$10 AND e.fingerprint=$11 AND e.ceremony_id='' AND e.ceremony='null'::jsonb AND e.before_credential=$12::jsonb AND e.after_credential=$6::jsonb AND e.anonymous_flow_id IS NULL)
+AND EXISTS(SELECT 1 FROM webauthn.effects g WHERE g.tenant_id=$3 AND g.user_id=$4 AND g.anonymous_flow_id IS NULL AND g.purpose='identity.mfa.security-key-register-verify' AND g.before_credential IS NULL AND g.after_credential->>'ID'=$13
+ AND g.after_credential->'PublicKey'=$12::jsonb->'PublicKey' AND g.after_credential->'Algorithm'=$12::jsonb->'Algorithm' AND g.ceremony->'Intent'->>'Kind'='create' AND COALESCE(g.ceremony->'Intent'->>'ResidentKeyRequired','false')='false')`,
+		r.RPID, r.CredentialID, string(r.Context.TenantID), string(r.Context.UserID), strconv.FormatUint(s.version, 10), string(s.after), string(s.binding.CommandID), string(s.binding.ActorID), s.binding.OperationID, s.binding.RecordID, s.fingerprint[:], string(s.before), base64.StdEncoding.EncodeToString(r.CredentialID))
 	if err != nil {
 		return err
 	}

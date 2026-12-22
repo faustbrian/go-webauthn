@@ -78,17 +78,22 @@ type securityKeyAdminResetRun struct {
 
 func runSecurityKeyAdminReset(t *testing.T, f *securityKeyAssertionFixture, target identity.UserID, credential []byte, denyCheck bool) *securityKeyAdminResetRun {
 	t.Helper()
+	return runSecurityKeyAdminResetIn(t, f, "tenant-a", target, credential, denyCheck)
+}
+
+func runSecurityKeyAdminResetIn(t *testing.T, f *securityKeyAssertionFixture, tenant identity.TenantID, target identity.UserID, credential []byte, denyCheck bool) *securityKeyAdminResetRun {
+	t.Helper()
 	id, err := identity.NewCommandID()
 	if err != nil {
 		t.Fatal(err)
 	}
-	scope := webauthn.CeremonyContext{CommandID: id, TenantID: "tenant-a", UserID: target, ActorID: "admin-a", CorrelationID: "security-key-admin-reset"}
+	scope := webauthn.CeremonyContext{CommandID: id, TenantID: tenant, UserID: target, ActorID: "admin-a", CorrelationID: "security-key-admin-reset"}
 	removal, err := f.parent.Store.SecurityKeyAdminRemoval(webauthnpg.SecurityKeyAdminRemovalRequest{Context: scope, RPID: "example.com", CredentialID: credential})
 	if err != nil {
 		t.Fatal(err)
 	}
 	op := securityKeyAdminResetTestOperation()
-	b := identity.CommandBinding{CommandID: id, TenantID: "tenant-a", UserID: target, ActorID: "admin-a", ActorKind: authorization.SubjectUser, OperationID: op.OperationID, SchemaID: op.SchemaID, SchemaVersion: 1,
+	b := identity.CommandBinding{CommandID: id, TenantID: tenant, UserID: target, ActorID: "admin-a", ActorKind: authorization.SubjectUser, OperationID: op.OperationID, SchemaID: op.SchemaID, SchemaVersion: 1,
 		PolicyID: "security-key-admin-reset", PolicyVersion: 1, CorrelationID: scope.CorrelationID, RecordID: string(target)}
 	command, err := identity.NewFeatureCommand(identity.FeatureCommandSpec{Binding: b, Operation: op, Fields: []identity.FeatureField{{Name: "reset.reason", Value: identity.FeatureValue{Kind: identity.FeatureText, Text: "lost key"}}}})
 	if err != nil {
@@ -181,9 +186,15 @@ func TestSecurityKeyAdminRemovalPostgres(t *testing.T) {
 			t.Fatal("exact replay re-applied removal", replay.Outcome, err)
 		}
 		ceremonyID, challenge := f.begin(t)
-		_, err = f.service.VerifyAssertion(f.ctx, f.request(t, ceremonyID, assertionResponse(t, f.signer, f.id, f.handle, challenge, 0x05, 2), 2))
-		if err == nil {
-			t.Fatal("revoked security key still verified")
+		f.parent.lastAssertion = nil
+		request := f.request(t, ceremonyID, assertionResponse(t, f.signer, f.id, f.handle, challenge, 0x05, 2), 2)
+		if verified, err := f.service.VerifyAssertion(f.ctx, request); err == nil || f.parent.lastAssertion != nil {
+			t.Fatal("revoked security key still verified or reached the MFA parent", err)
+		} else if _, ok := verified.Credential(); ok {
+			t.Fatal("revoked security key returned a credential")
+		}
+		if got := f.read(t, ceremonyID, request.Context.CommandID); got.version != 2 || got.uses != 0 || got.state != "issued" || got.consumed != 0 {
+			t.Fatalf("revoked-key assertion changed the child or credential: %+v", got)
 		}
 		again := runSecurityKeyAdminReset(t, f, "user-a", f.id, false)
 		var denied webauthn.Denied
@@ -218,6 +229,70 @@ func TestSecurityKeyAdminRemovalPostgres(t *testing.T) {
 		}
 		if version, keyed, effects := f.adminRemovalState(t); version != 1 || !keyed || effects != 0 {
 			t.Fatal("foreign removal changed the key", version, keyed, effects)
+		}
+	})
+
+	t.Run("foreign-tenant", func(t *testing.T) {
+		f := newSecurityKeyAssertionFixture(t)
+		run := runSecurityKeyAdminResetIn(t, f, "tenant-b", "user-a", f.id, false)
+		var denied webauthn.Denied
+		if run.err == nil || !errors.As(run.owner.applyErr, &denied) {
+			t.Fatal("removal crossed tenants", run.err, run.owner.applyErr)
+		}
+		if version, keyed, effects := f.adminRemovalState(t); version != 1 || !keyed || effects != 0 {
+			t.Fatal("foreign-tenant removal changed the key", version, keyed, effects)
+		}
+	})
+
+	// A primary passkey carries no MFA security-key registration provenance, and a
+	// resident-key registration effect is not security-key provenance either.
+	t.Run("primary-passkey-fenced-out", func(t *testing.T) {
+		f := newSecurityKeyAssertionFixture(t)
+		for _, c := range []struct {
+			name, id string
+			effect   bool
+		}{{"no-security-key-effect", "primary-passkey", false}, {"resident-key-effect", "resident-passkey", true}} {
+			tx, err := f.pool.Raw().Begin(f.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			effectCommand, err := identity.NewCommandID()
+			if err != nil {
+				t.Fatal(err)
+			}
+			type statement struct {
+				sql  string
+				args []any
+			}
+			statements := []statement{
+				{`CREATE TEMP TABLE cloned_credential ON COMMIT DROP AS SELECT * FROM webauthn.credentials WHERE credential_id=$1`, []any{f.id}},
+				{`UPDATE cloned_credential SET credential_id=$1,record=jsonb_set(record,'{ID}',to_jsonb(encode($1,'base64')))`, []any{[]byte(c.id)}},
+				{`INSERT INTO webauthn.credentials SELECT * FROM cloned_credential`, nil},
+			}
+			if c.effect {
+				statements = append(statements,
+					statement{`CREATE TEMP TABLE cloned_effect ON COMMIT DROP AS SELECT * FROM webauthn.effects WHERE purpose='identity.mfa.security-key-register-verify' AND after_credential->>'ID'=encode($1,'base64')`, []any{f.id}},
+					statement{`UPDATE cloned_effect SET command_id=$2,after_credential=jsonb_set(after_credential,'{ID}',to_jsonb(encode($1,'base64'))),ceremony=jsonb_set(ceremony,'{Intent,ResidentKeyRequired}','true'::jsonb)`, []any{[]byte(c.id), string(effectCommand)}},
+					statement{`INSERT INTO webauthn.effects SELECT * FROM cloned_effect`, nil})
+			}
+			for _, st := range statements {
+				if _, err := tx.Exec(f.ctx, st.sql, st.args...); err != nil {
+					_ = tx.Rollback(f.ctx)
+					t.Fatal("seed passkey-shaped credential", c.name, err)
+				}
+			}
+			if err := tx.Commit(f.ctx); err != nil {
+				t.Fatal(err)
+			}
+			run := runSecurityKeyAdminReset(t, f, "user-a", []byte(c.id), false)
+			var denied webauthn.Denied
+			if run.err == nil || !errors.As(run.owner.applyErr, &denied) {
+				t.Fatal("administrative reset erased a primary passkey:", c.name, run.err, run.owner.applyErr)
+			}
+			var keyed bool
+			if err := f.pool.Raw().QueryRow(f.ctx, `SELECT COALESCE(record->>'PublicKey','')<>'' AND version=1 FROM webauthn.credentials WHERE credential_id=$1`, []byte(c.id)).Scan(&keyed); err != nil || !keyed {
+				t.Fatal("passkey changed", c.name, err)
+			}
 		}
 	})
 
