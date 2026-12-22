@@ -3,7 +3,7 @@ module github.com/faustbrian/go-webauthn
 go 1.27.0
 
 require (
-	github.com/faustbrian/go-identifier/v2 v2.0.3-0.20261015083104-9892f17723c0
+	github.com/faustbrian/go-identifier/v3 v3.0.0
 	github.com/faustbrian/go-identity v0.0.0-20261018234857-46d7a68f6b96
 )
 

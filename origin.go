@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	identifier "github.com/faustbrian/go-identifier/v2"
+	identifier "github.com/faustbrian/go-identifier/v3"
 )
 
 // PSL source e1b8015c3b2f0f4f8c18659c2480fc1a22c07b20; the immutable full
