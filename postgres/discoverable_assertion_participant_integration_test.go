@@ -31,6 +31,8 @@ type discoverableAssertionStore struct {
 	finalize     func(webauthn.AssertionTransition) (*webauthnpg.AssertionFinalization, error)
 	lastOriginal webauthn.CeremonyContext
 	lastTarget   identity.UserID
+	// skipCloneCheck omits the pre-Work admission to exercise the fence.
+	skipCloneCheck bool
 }
 
 func (s *discoverableAssertionStore) CreateCeremony(ctx context.Context, input webauthn.CeremonyCreation) (webauthn.CeremonyRecord, webauthn.Challenge, identity.CommitOutcome, error) {
@@ -58,7 +60,7 @@ func (s *discoverableAssertionStore) FinalizeAssertion(ctx context.Context, inpu
 		return webauthn.Credential{}, identity.CommitOutcomeInvalid, err
 	}
 	// The selected parent admits a verdict on the primary before staging it.
-	if err := s.Store.CheckCloneVerdict(ctx, input); err != nil {
+	if err := s.Store.CheckCloneVerdict(ctx, input); err != nil && !s.skipCloneCheck {
 		return webauthn.Credential{}, identity.CommitOutcomeInvalid, err
 	}
 	m, _ := input.Mutation()
@@ -640,6 +642,18 @@ func testDiscoverableAssertionParticipationPostgres(t *testing.T, profile partic
 		if got := current(); got.Compromised || got.Version != c.Version || counts()[1] != before[1] || counts()[2] != before[2] {
 			t.Fatal("out-of-order denial recorded effects")
 		}
+		// Without the pre-Work admission the in-Apply fence still refuses a
+		// too-early verdict: the Work aborts with no effects or CloneDetected.
+		store.skipCloneCheck = true
+		fenced := regressed(t, cloneService)
+		before = counts()
+		if _, err := cloneService.VerifyDiscoverableAssertion(ctx, fenced); err == nil || errors.As(err, new(webauthn.CloneDetected)) {
+			t.Fatal("in-Work fence admitted a too-early verdict", err)
+		}
+		if got := current(); got.Compromised || got.Version != c.Version || counts()[1] != before[1] || counts()[2] != before[2] || counts()[3] != before[3] {
+			t.Fatal("fenced verdict retained effects")
+		}
+		store.skipCloneCheck = false
 		// Age the producing effect, as if the counter committed long ago.
 		// Both retained copies of that ceremony move together, so lookups that
 		// join them keep matching.

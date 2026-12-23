@@ -181,6 +181,15 @@ previously loaded assertions. Current identified/discoverable lookups additional
 deny retained assertion snapshots after removal. Authenticators may retain
 their local passkey; server removal does not erase an authenticator.
 
+A recorded clone verdict is terminal in the same way. Its successor is marked
+compromised with the public key erased, so it is never usable again and,
+because removal requires a live key, cannot be removed or restored. The row and
+its reservations remain as evidence. The discoverable participant records a
+verdict only after `Store.CheckCloneVerdict` admits it on the primary: its
+ceremony must be issued after the producing ceremony of the stored counter
+expired. A too-early verdict is a plain `Denied`, and the Work repeats the
+check as a fence.
+
 Restart recovery uses `Store.RecoverRemoval` inside the original parent's
 `RecoveryWork`, alongside every other owner. The existing command-linked
 protocol effect is atomic with removal and must be retained for at least the

@@ -443,13 +443,9 @@ func cloneVerdictAdmission(ctx context.Context, query cloneQuery, m webauthn.Ass
 		return e
 	}
 	defer rows.Close()
+	// An aggregate always returns one row; max is NULL without a producer.
 	var last *time.Time
-	if !rows.Next() {
-		if e = rows.Err(); e != nil {
-			return e
-		}
-		return webauthn.Denied{}
-	}
+	rows.Next()
 	if e = rows.Scan(&last); e != nil {
 		return e
 	}
