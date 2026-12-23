@@ -187,44 +187,71 @@ func registrationCredential(att, id, client []byte, r CeremonyRecord, clientExt 
 	return c, nil
 }
 func assertionCredential(b browserResponse, client []byte, r CeremonyRecord, before Credential) (Credential, bool, error) {
+	after, risk, _, err := assertionVerdict(b, client, r, before, false)
+	return after, risk, err
+}
+
+// assertionVerdict verifies one assertion. With cloneVerdict selected, a
+// genuinely signed assertion whose counter does not advance past a nonzero
+// stored counter on a non-backup-eligible credential yields a clone verdict:
+// After keeps the counter, marks the credential compromised and advances its
+// version. Backup-eligible credentials keep counter-risk evidence only, and a
+// credential without counter support (stored zero) never yields a verdict.
+func assertionVerdict(b browserResponse, client []byte, r CeremonyRecord, before Credential, cloneVerdict bool) (Credential, bool, bool, error) {
+	after, risk, clone, err := assertionTransition(b, client, r, before)
+	if clone && !cloneVerdict {
+		return Credential{}, false, false, Denied{}
+	}
+	return after, risk, clone, err
+}
+
+func assertionTransition(b browserResponse, client []byte, r CeremonyRecord, before Credential) (Credential, bool, bool, error) {
+	if before.Compromised {
+		return Credential{}, false, false, Denied{}
+	}
 	if before.Version == 0 || before.Version == math.MaxUint64 {
-		return Credential{}, false, Denied{}
+		return Credential{}, false, false, Denied{}
 	}
 	if b.Response.UserHandle != nil {
 		h, e := decodeBase64(*b.Response.UserHandle, 64)
 		if e != nil || !bytes.Equal(h, before.UserHandle) {
-			return Credential{}, false, Denied{}
+			return Credential{}, false, false, Denied{}
 		}
 	}
 	auth, e := decodeBase64(b.Response.AuthenticatorData, 4096)
 	if e != nil {
-		return Credential{}, false, e
+		return Credential{}, false, false, e
 	}
 	a, e := parseAuthenticator(auth, r.Intent.RPID, false)
 	if e != nil {
-		return Credential{}, false, e
+		return Credential{}, false, false, e
 	}
 	if (a.flags&8 != 0) != before.BackupEligible {
-		return Credential{}, false, Denied{}
+		return Credential{}, false, false, Denied{}
 	}
 	m, e := parseCBOR(before.PublicKey)
 	if e != nil {
-		return Credential{}, false, e
+		return Credential{}, false, false, e
 	}
 	algorithm, key, e := coseKey(m)
 	if e != nil || int32(algorithm) != before.Algorithm || !allowsAlgorithm(r.Intent.Algorithms, algorithm) {
-		return Credential{}, false, Denied{}
+		return Credential{}, false, false, Denied{}
 	}
 	sig, e := decodeBase64(b.Response.Signature, signatureLimit(key))
 	if e != nil {
-		return Credential{}, false, e
+		return Credential{}, false, false, e
 	}
 	if !verifyCredentialSignature(key, auth, client, sig) {
-		return Credential{}, false, Denied{}
+		return Credential{}, false, false, Denied{}
 	}
 	risk := before.BackupEligible && a.counter <= before.Counter
 	if !before.BackupEligible && before.Counter > 0 && a.counter <= before.Counter {
-		return Credential{}, false, Denied{}
+		// The signature is genuine, so this is clone evidence, not a failed
+		// assertion. The caller decides whether to record the verdict.
+		cloned := cloneCredential(before)
+		cloned.Compromised = true
+		cloned.Version++
+		return cloned, false, true, nil
 	}
 	after := cloneCredential(before)
 	after.Counter = max(before.Counter, a.counter)
@@ -233,7 +260,7 @@ func assertionCredential(b browserResponse, client []byte, r CeremonyRecord, bef
 	// cloneCredential retains enrollment metadata unchanged: credProps and
 	// credProtect are creation-only (WebAuthn §10.4 / CTAP2.1 §12.1), never
 	// refreshed from even signed unsolicited assertion extension output.
-	return after, risk, nil
+	return after, risk, false, nil
 }
 func selectedExtensions(selected ExtensionRequestSet, auth map[any]any, client map[string]json.RawMessage, registration bool) (ExtensionOutputSet, error) {
 	var out ExtensionOutputSet

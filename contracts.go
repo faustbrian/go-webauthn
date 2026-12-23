@@ -37,6 +37,13 @@ type Unavailable struct{}
 
 func (Unavailable) Error() string { return "webauthn: unavailable" }
 
+// CloneDetected reports that the selected clone verdict was durably recorded
+// for this command's assertion. It is never authentication; consumers must
+// answer with their ordinary generic denial so it is not an oracle.
+type CloneDetected struct{ CommandID identity.CommandID }
+
+func (CloneDetected) Error() string { return "webauthn: denied" }
+
 // UnknownCommit requires recovery of this exact original command, not a new ID.
 type UnknownCommit struct{ CommandID identity.CommandID }
 
@@ -157,6 +164,13 @@ type Config struct {
 	ChallengeKey             ChallengeDigestKey
 	DevelopmentLocalhostHTTP bool
 	MaximumDuration          time.Duration
+	// CloneVerdict opts this service into recording a clone verdict: a genuine
+	// assertion that does not advance a non-backup-eligible credential's
+	// nonzero counter is finalized as a compromised credential and returns
+	// CloneDetected instead of a verified assertion. Off keeps a plain Denied
+	// with no mutation. Select it only with a store that finalizes the verdict
+	// under its consumer's compromise command.
+	CloneVerdict bool
 }
 
 func (Config) Format(s fmt.State, _ rune)   { redact(s) }
@@ -256,6 +270,10 @@ type Credential struct {
 	BackupState    bool
 	Extensions     ExtensionOutputSet
 	Version        uint64
+	// Compromised is the durable clone verdict. A compromised credential is
+	// denied before any signature work; nothing clears it. Omitted when false
+	// so records stored before this field keep their exact bytes.
+	Compromised bool `json:",omitempty"`
 }
 
 func (Credential) Format(s fmt.State, _ rune) { redact(s) }
@@ -303,6 +321,9 @@ type AssertionMutation struct {
 	After          Credential
 	ResponseDigest [32]byte
 	CounterRisk    bool
+	// Clone marks a selected clone verdict: After is Before marked compromised
+	// with its version advanced and counter unchanged. It never authenticates.
+	Clone bool `json:",omitempty"`
 }
 
 func (AssertionMutation) Format(s fmt.State, _ rune) { redact(s) }

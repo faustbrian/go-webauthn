@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add opt-in `Config.CloneVerdict`. A genuine assertion that does not advance
+  a non-backup-eligible credential's nonzero counter is finalized as a
+  compromised credential (`Credential.Compromised`, `AssertionMutation.Clone`)
+  and returns `CloneDetected`, never a verified assertion. A compromised
+  credential is denied before signature work. Off keeps the plain denial.
+
 - Require `github.com/faustbrian/go-identifier/v3` v3.0.0 instead of v2. The
   public API is unchanged.
 

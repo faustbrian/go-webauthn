@@ -299,17 +299,20 @@ func (s *service) verifyAssertion(ctx context.Context, r VerifyAssertionRequest,
 	if e != nil || before.TenantID != r.Context.TenantID || !discoverable && before.UserID != r.Context.UserID || before.RPID != ceremony.Intent.RPID || !bytes.Equal(before.ID, id) || !discoverable && (!bytes.Equal(before.UserHandle, ceremony.Intent.UserHandle) || before.Version != r.ExpectedCredentialVersion) || !allowsAlgorithm(ceremony.Intent.Algorithms, Algorithm(before.Algorithm)) || before.BackupState && !before.BackupEligible {
 		return VerifiedAssertion{}, Denied{}
 	}
-	after, risk, e := assertionCredential(b, client, ceremony, before)
+	after, risk, clone, e := assertionVerdict(b, client, ceremony, before, s.config.CloneVerdict)
 	if e != nil {
 		return VerifiedAssertion{}, e
 	}
-	mutation := AssertionMutation{Context: r.Context, Ceremony: ceremony, Before: cloneCredential(before), After: after, ResponseDigest: sha256.Sum256(r.Response), CounterRisk: risk}
+	mutation := AssertionMutation{Context: r.Context, Ceremony: ceremony, Before: cloneCredential(before), After: after, ResponseDigest: sha256.Sum256(r.Response), CounterRisk: risk, Clone: clone}
 	stored, outcome, e := s.store.FinalizeAssertion(ctx, AssertionTransition{state: &assertionState{mutation: mutation}})
 	if e != nil || outcome != identity.CommitOutcomeCommitted {
 		return VerifiedAssertion{}, storeOutcome(r.Context, outcome, e)
 	}
 	if !sameCredential(stored, after) {
 		return VerifiedAssertion{}, Unavailable{}
+	}
+	if clone {
+		return VerifiedAssertion{}, CloneDetected{CommandID: r.Context.CommandID}
 	}
 	final := cloneCredential(stored)
 	op := AssertionOperation
@@ -364,7 +367,7 @@ func allowsAlgorithm(selected []Algorithm, algorithm Algorithm) bool {
 	return slices.Contains(selected, algorithm)
 }
 func sameCredential(a, b Credential) bool {
-	if a.TenantID != b.TenantID || a.UserID != b.UserID || a.RPID != b.RPID || a.Algorithm != b.Algorithm || a.AAGUID != b.AAGUID || a.Counter != b.Counter || a.BackupEligible != b.BackupEligible || a.BackupState != b.BackupState || a.Version != b.Version || !bytes.Equal(a.ID, b.ID) || !bytes.Equal(a.UserHandle, b.UserHandle) || !bytes.Equal(a.PublicKey, b.PublicKey) {
+	if a.TenantID != b.TenantID || a.UserID != b.UserID || a.RPID != b.RPID || a.Algorithm != b.Algorithm || a.AAGUID != b.AAGUID || a.Counter != b.Counter || a.BackupEligible != b.BackupEligible || a.BackupState != b.BackupState || a.Compromised != b.Compromised || a.Version != b.Version || !bytes.Equal(a.ID, b.ID) || !bytes.Equal(a.UserHandle, b.UserHandle) || !bytes.Equal(a.PublicKey, b.PublicKey) {
 		return false
 	}
 	return reflect.DeepEqual(a.Extensions, b.Extensions)
