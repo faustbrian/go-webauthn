@@ -314,7 +314,8 @@ func (p *phase) checkAssertionCredential(ctx context.Context, w kernel.Work) err
 	}
 	c := p.assertion.After
 	wire, err := json.Marshal(c)
-	if err != nil || len(c.PublicKey) == 0 {
+	// Only a recorded verdict successor exists without its erased key.
+	if err != nil || len(c.PublicKey) == 0 && !(p.assertion.Clone && c.Compromised) {
 		return webauthn.Denied{}
 	}
 	rows, err := w.Query(ctx, `SELECT 1 FROM webauthn.credentials WHERE rp_id=$1 AND credential_id=$2 AND tenant_id=$3 AND user_id=$4 AND user_handle=$5 AND version=$6::numeric AND record=$7::jsonb`, c.RPID, c.ID, string(c.TenantID), string(c.UserID), c.UserHandle, strconv.FormatUint(c.Version, 10), string(wire))

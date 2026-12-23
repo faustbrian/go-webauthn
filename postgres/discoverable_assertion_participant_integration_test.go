@@ -57,6 +57,10 @@ func (s *discoverableAssertionStore) FinalizeAssertion(ctx context.Context, inpu
 	if err != nil {
 		return webauthn.Credential{}, identity.CommitOutcomeInvalid, err
 	}
+	// The selected parent admits a verdict on the primary before staging it.
+	if err := s.Store.CheckCloneVerdict(ctx, input); err != nil {
+		return webauthn.Credential{}, identity.CommitOutcomeInvalid, err
+	}
 	m, _ := input.Mutation()
 	s.lastOriginal, s.lastTarget = m.Context, m.Before.UserID
 	parent := m.Context
@@ -588,6 +592,105 @@ func testDiscoverableAssertionParticipationPostgres(t *testing.T, profile partic
 		}
 		if winners != 1 || current().Version != c.Version+1 || counts() != [4]int{before[0], before[1] + 1, before[2] + 1, before[3] + 1} {
 			t.Fatal("concurrent discovery did not have one atomic winner", winners)
+		}
+	})
+	t.Run("clone-verdict", func(t *testing.T) {
+		// A genuine ordinary assertion stores a nonzero counter first.
+		if _, err := svc.VerifyDiscoverableAssertion(ctx, request(t)); err != nil {
+			t.Fatal(err)
+		}
+		cloneConfig := serviceConfig
+		cloneConfig.CloneVerdict = true
+		cloneService, err := webauthn.NewDiscoverable(cloneConfig, webauthn.Dependencies{Store: store})
+		if err != nil {
+			t.Fatal(err)
+		}
+		regressed := func(t *testing.T, service webauthn.DiscoverableService) webauthn.VerifyDiscoverableAssertionRequest {
+			t.Helper()
+			options, err := service.BeginDiscoverableAssertion(ctx, webauthn.BeginDiscoverableAssertionRequest{Context: fresh(true), Origin: serviceConfig.RelyingParty.Origins[0]})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, _ := options.Ceremony()
+			ch := optionChallenge(t, ctx, options.TransferJSON)
+			return webauthn.VerifyDiscoverableAssertionRequest{Context: fresh(true), CeremonyID: r.ID, Origin: r.Intent.Origin, ExpectedVersion: 1, Response: assertionResponse(t, private, id, handle, ch, 0x05, current().Counter)}
+		}
+		// A compromised record has no key, so the native loader refuses it;
+		// read the stored record directly.
+		stored := func() webauthn.Credential {
+			var wire []byte
+			if err := pool.Raw().QueryRow(ctx, `SELECT record FROM webauthn.credentials WHERE rp_id='example.com' AND credential_id=$1`, id).Scan(&wire); err != nil {
+				t.Fatal(err)
+			}
+			var c webauthn.Credential
+			if err := json.Unmarshal(wire, &c); err != nil {
+				t.Fatal(err)
+			}
+			return c
+		}
+		var denied webauthn.Denied
+		// The stored counter was committed under a ceremony that may still
+		// be live, so an equal counter now is plain denial, not a verdict.
+		store.compromise = true
+		early := regressed(t, cloneService)
+		before, c := counts(), current()
+		if _, err := cloneService.VerifyDiscoverableAssertion(ctx, early); !errors.As(err, &denied) || errors.As(err, new(webauthn.CloneDetected)) {
+			t.Fatal("ceremony predating the last counter commit became a verdict", err)
+		}
+		if got := current(); got.Compromised || got.Version != c.Version || counts()[1] != before[1] || counts()[2] != before[2] {
+			t.Fatal("out-of-order denial recorded effects")
+		}
+		// Age the producing effect, as if the counter committed long ago.
+		// Both retained copies of that ceremony move together, so lookups that
+		// join them keep matching.
+		if _, err := pool.Raw().Exec(ctx, `WITH aged AS (SELECT to_jsonb(to_char((clock_timestamp()-interval '1 hour') AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')) AS at), producing AS (SELECT ceremony_id FROM webauthn.effects WHERE after_credential->>'ID'=$1 AND before_credential IS NOT NULL), ceremonies AS (UPDATE webauthn.ceremonies SET record=jsonb_set(record,'{ExpiresAt}',(SELECT at FROM aged)),expires_at=clock_timestamp()-interval '1 hour' WHERE ceremony_id IN (SELECT ceremony_id FROM producing) RETURNING 1) UPDATE webauthn.effects SET ceremony=jsonb_set(ceremony,'{ExpiresAt}',(SELECT at FROM aged)) WHERE ceremony_id IN (SELECT ceremony_id FROM producing)`, base64.StdEncoding.EncodeToString(id)); err != nil {
+			t.Fatal(err)
+		}
+		// The ordinary signin parent refuses a verdict transition.
+		store.compromise = false
+		ordinary := regressed(t, cloneService)
+		before = counts()
+		if _, err := cloneService.VerifyDiscoverableAssertion(ctx, ordinary); err == nil || errors.As(err, new(webauthn.CloneDetected)) || current().Compromised || counts()[1] != before[1] || counts()[2] != before[2] {
+			t.Fatal("ordinary signin parent recorded a verdict", err)
+		}
+		// CloneDetected is reported only after commit.
+		store.compromise = true
+		uncommitted := regressed(t, cloneService)
+		store.failCommit = true
+		before = counts()
+		if _, err := cloneService.VerifyDiscoverableAssertion(ctx, uncommitted); err == nil || errors.As(err, new(webauthn.CloneDetected)) || current().Compromised || counts()[2] != before[2] {
+			t.Fatal("uncommitted verdict was reported or retained", err)
+		}
+		store.failCommit = false
+		r := regressed(t, cloneService)
+		before, c = counts(), current()
+		_, err = cloneService.VerifyDiscoverableAssertion(ctx, r)
+		var detected webauthn.CloneDetected
+		if !errors.As(err, &detected) || detected.CommandID != r.Context.CommandID || !errors.As(err, &denied) {
+			t.Fatal("genuine regression did not commit a verdict", err)
+		}
+		got := stored()
+		if !got.Compromised || len(got.PublicKey) != 0 || got.Counter != c.Counter || got.Version != c.Version+1 || counts()[1] != before[1]+1 || counts()[2] != before[2]+1 {
+			t.Fatal("verdict did not commit exactly once", got.Version, counts(), before)
+		}
+		// Replay records nothing more; the compromised key never verifies.
+		before = counts()
+		if _, err := cloneService.VerifyDiscoverableAssertion(ctx, r); err == nil || errors.As(err, new(webauthn.CloneDetected)) {
+			t.Fatal("replay reported another verdict", err)
+		}
+		store.compromise = false
+		options, err := begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		lr, _ := options.Ceremony()
+		later := webauthn.VerifyDiscoverableAssertionRequest{Context: fresh(true), CeremonyID: lr.ID, Origin: lr.Intent.Origin, ExpectedVersion: 1, Response: assertionResponse(t, private, id, handle, optionChallenge(t, ctx, options.TransferJSON), 0x05, got.Counter+1)}
+		before = counts()
+		if _, err := svc.VerifyDiscoverableAssertion(ctx, later); err == nil {
+			t.Fatal("compromised key verified again")
+		}
+		if counts()[1] != before[1] || counts()[2] != before[2] || stored().Version != got.Version {
+			t.Fatal("replay or later assertion changed a compromised key")
 		}
 	})
 }

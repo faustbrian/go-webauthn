@@ -582,13 +582,14 @@ func (p *AssertionFinalization) compromise() bool {
 
 // cloneTransition reports whether m is a well-formed transition for its own
 // kind. An ordinary transition never marks compromise; a verdict transition
-// marks exactly a live non-backup-eligible credential compromised, keeping
-// its counter and every other field and advancing only its version.
+// marks exactly a live non-backup-eligible credential compromised and erases
+// its key, keeping its counter and every other field and advancing only its
+// version.
 func cloneTransition(m webauthn.AssertionMutation) bool {
 	if !m.Clone {
 		return !m.Before.Compromised && !m.After.Compromised
 	}
 	expected := m.Before
-	expected.Compromised, expected.Version = true, m.Before.Version+1
-	return !m.Before.Compromised && !m.Before.BackupEligible && m.Before.Counter > 0 && m.Before.Version != math.MaxUint64 && !m.CounterRisk && reflect.DeepEqual(expected, m.After)
+	expected.Compromised, expected.PublicKey, expected.Version = true, nil, m.Before.Version+1
+	return !m.Before.Compromised && !m.Before.BackupEligible && m.Before.Counter > 0 && len(m.Before.PublicKey) != 0 && m.Before.Version != math.MaxUint64 && !m.CounterRisk && reflect.DeepEqual(expected, m.After)
 }

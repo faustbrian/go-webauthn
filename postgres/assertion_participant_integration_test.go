@@ -36,6 +36,7 @@ type assertionOwner struct {
 	discoverable                             bool
 	update                                   bool
 	removal                                  bool
+	compromise                               bool
 	recoveryStatus                           *kernel.RecoveryStatus
 	remainingID                              []byte
 	lifecycle                                kernel.LifecyclePlan
@@ -57,8 +58,17 @@ func (p *assertionOwner) FeatureOperations() []identity.FeatureOperation {
 	if p.discoverable {
 		begin.SubjectRequirement = identity.FeatureSubjectAnonymousFlow
 	}
+	if p.compromise {
+		return []identity.FeatureOperation{begin, compromiseOperation()}
+	}
 	return []identity.FeatureOperation{begin, assertionOperation(true)}
 }
+
+// compromiseOperation is the passkey parent that records a clone verdict.
+func compromiseOperation() identity.FeatureOperation {
+	return identity.FeatureOperation{Owner: "passkey", OperationID: "identity.passkey.signin-verify", SchemaID: "identity.passkey.signin-verify.compromise-v1", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired}
+}
+
 func assertionOperation(finish bool) identity.FeatureOperation {
 	id := "identity.passkey.signin-options"
 	if finish {
@@ -198,6 +208,7 @@ type assertionStore struct {
 	discoverable                             bool
 	update                                   bool
 	removal                                  bool
+	compromise                               bool
 	removalTarget                            webauthnpg.RemovalRequest
 	generationOffset                         time.Duration
 	afterApply                               func(context.Context, kernel.Work, identity.Command) error
@@ -255,6 +266,10 @@ func (s *assertionStore) execute(ctx context.Context, p *assertionOwner, scope w
 		if p.removalFinalization != nil {
 			lifecycle = kernel.LifecyclePlan{EventType: "identity.passkey.remove_credential", BeforeVersion: 7, AfterVersion: 8}
 		}
+	}
+	p.compromise = s.compromise
+	if s.compromise && p.finalization != nil {
+		op, lifecycle = compromiseOperation(), kernel.LifecyclePlan{EventType: "identity.passkey.mark_compromised", BeforeVersion: 7, AfterVersion: 8}
 	}
 	if s.discoverable && p.finalization == nil {
 		op.SubjectRequirement = identity.FeatureSubjectAnonymousFlow

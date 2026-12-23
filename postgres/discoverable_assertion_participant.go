@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"bytes"
+	"context"
 
 	identity "github.com/faustbrian/go-identity"
 	webauthn "github.com/faustbrian/go-webauthn"
@@ -69,4 +70,28 @@ func assertionScopeOperation(finish bool, scope webauthn.CeremonyContext) identi
 		op.SubjectRequirement = identity.FeatureSubjectAnonymousFlow
 	}
 	return op
+}
+
+// CheckCloneVerdict must run on the primary before the parent builds its
+// compromise command. A verdict whose ceremony predates the stored counter's
+// commit, or whose producing effect is absent, returns the same plain Denied
+// as an unselected regression, so the caller answers an ordinary denial and
+// stages nothing. An ordinary transition returns nil. The Work repeats the
+// check as a fence; a race there aborts without effects.
+func (s *Store) CheckCloneVerdict(ctx context.Context, input webauthn.AssertionTransition) error {
+	m, err := input.Mutation()
+	if ctx == nil || !s.usable() || err != nil {
+		return webauthn.Invalid{Field: "clone_verdict"}
+	}
+	if !m.Clone {
+		return nil
+	}
+	if !cloneTransition(m) {
+		return webauthn.Invalid{Field: "clone_verdict"}
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.config().Coordinator.MaximumDuration)
+	defer cancel()
+	return cloneVerdictAdmission(ctx, func(ctx context.Context, sql string, args ...any) (cloneRows, error) {
+		return s.pool.Raw().Query(ctx, sql, args...)
+	}, m)
 }

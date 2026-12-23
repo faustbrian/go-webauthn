@@ -216,7 +216,9 @@ func (s *Store) SecurityKeyAssertionCreation(input webauthn.CeremonyCreation, sc
 // shared attempt, factor and session; standalone protocol commitment is forbidden.
 func (s *Store) SecurityKeyAssertionFinalization(input webauthn.AssertionTransition, scope SecurityKeyContinuationScope) (*SecurityKeyFinalization, error) {
 	m, err := input.Mutation()
-	if !s.usable() || err != nil || !validSecurityKeyScope(scope) || !assertionIntent(m.Ceremony.Intent, true) || !securityKeyAssertionContext(m.Context) || m.Ceremony.Intent.Context.ActorID != m.Context.ActorID || !registrationAlgorithm(m.Before.Algorithm, m.Ceremony.Intent.Algorithms) || m.After.Algorithm != m.Before.Algorithm || m.Before.TenantID != m.Context.TenantID || m.Before.UserID != m.Context.UserID || m.After.TenantID != m.Context.TenantID || m.After.UserID != m.Context.UserID || !bytes.Equal(m.Before.UserHandle, m.Ceremony.Intent.UserHandle) {
+	// Security-key MFA never records a clone verdict; its only finalization
+	// is the ordinary counter transition.
+	if !s.usable() || err != nil || m.Clone || !cloneTransition(m) || !validSecurityKeyScope(scope) || !assertionIntent(m.Ceremony.Intent, true) || !securityKeyAssertionContext(m.Context) || m.Ceremony.Intent.Context.ActorID != m.Context.ActorID || !registrationAlgorithm(m.Before.Algorithm, m.Ceremony.Intent.Algorithms) || m.After.Algorithm != m.Before.Algorithm || m.Before.TenantID != m.Context.TenantID || m.Before.UserID != m.Context.UserID || m.After.TenantID != m.Context.TenantID || m.After.UserID != m.Context.UserID || !bytes.Equal(m.Before.UserHandle, m.Ceremony.Intent.UserHandle) {
 		return nil, webauthn.Invalid{Field: "security_key_finalization"}
 	}
 	digest, err := assertionDigest(m)

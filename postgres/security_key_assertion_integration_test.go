@@ -397,3 +397,45 @@ func TestSecurityKeyAssertionCeremonyReplayPostgres(t *testing.T) {
 		t.Fatal("replay consumed or retained the fresh MFA child", uses, state)
 	}
 }
+
+// Security-key MFA never records a clone verdict: even with CloneVerdict
+// selected, a genuinely signed regressed counter on this identified path is
+// the same plain denial and commits nothing.
+func TestSecurityKeyAssertionCloneEvidenceCommitsNothingPostgres(t *testing.T) {
+	f := newSecurityKeyAssertionFixture(t)
+	ceremonyID, challenge := f.begin(t)
+	if _, err := f.service.VerifyAssertion(f.ctx, f.request(t, ceremonyID, assertionResponse(t, f.signer, f.id, f.handle, challenge, 0x05, 2), 1)); err != nil {
+		t.Fatal("genuine assertion", err)
+	}
+	key, err := webauthn.NewChallengeDigestKey(bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, err := webauthn.New(webauthn.Config{TenantID: "tenant-a",
+		RelyingParty: webauthn.RelyingParty{ID: "example.com", Name: "Security keys", Origins: []string{"https://login.example.com"}, Version: 1},
+		ChallengeKey: key, MaximumDuration: 5 * time.Second, CloneVerdict: true}, webauthn.Dependencies{Store: f.parent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.issueChild(t, f.fresh(t, "child").CommandID, 6)
+	assertion, err := selected.BeginAssertion(f.ctx, webauthn.BeginAssertionRequest{Context: f.fresh(t, "transport"), UserHandle: f.handle, Origin: "https://login.example.com", AllowedCredentials: [][]byte{f.id}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ceremony, _ := assertion.Ceremony()
+	regressed := f.request(t, ceremony.ID, assertionResponse(t, f.signer, f.id, f.handle, optionChallenge(t, f.ctx, assertion.TransferJSON), 0x05, 2), 2)
+	before := f.read(t, ceremony.ID, regressed.Context.CommandID)
+	f.parent.lastAssertion = nil
+	var denied webauthn.Denied
+	if _, err := selected.VerifyAssertion(f.ctx, regressed); !errors.As(err, &denied) || errors.As(err, new(webauthn.CloneDetected)) {
+		t.Fatal("security-key clone evidence was not a plain denial", err)
+	}
+	if f.parent.lastAssertion != nil {
+		t.Fatal("security-key clone evidence reached MFA finalization")
+	}
+	after := f.read(t, ceremony.ID, regressed.Context.CommandID)
+	current, err := f.parent.Store.LoadCredential(f.ctx, webauthn.Lookup{Context: f.fresh(t, "user-a"), RPID: "example.com"}, f.id)
+	if err != nil || after != before || current.Compromised || len(current.PublicKey) == 0 {
+		t.Fatal("security-key clone evidence committed state", err)
+	}
+}

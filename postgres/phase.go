@@ -287,6 +287,11 @@ func (p *phase) applyRegistration(ctx context.Context, w kernel.Work) error {
 	return nil
 }
 func (p *phase) applyAssertion(ctx context.Context, w kernel.Work) error {
+	if p.assertion.Clone {
+		if e := p.cloneCeremonyAfterLastCounter(ctx, w); e != nil {
+			return e
+		}
+	}
 	if e := p.consume(ctx, w); e != nil {
 		return e
 	}
@@ -399,4 +404,60 @@ func (p *phase) RecoverParticipant(ctx context.Context, w kernel.RecoveryWork) (
 	// Shared pending journal plus any committed native effect is an atomicity
 	// conflict, never permission to reconstruct success from current state.
 	return kernel.RecoveryUnknown, nil
+}
+
+// cloneCeremonyAfterLastCounter fences the clone verdict inside the Work,
+// repeating the admission CheckCloneVerdict made before it.
+func (p *phase) cloneCeremonyAfterLastCounter(ctx context.Context, w kernel.Work) error {
+	return cloneVerdictAdmission(ctx, func(ctx context.Context, sql string, args ...any) (cloneRows, error) {
+		return w.Query(ctx, sql, args...)
+	}, *p.assertion)
+}
+
+type cloneRows interface {
+	Next() bool
+	Scan(...any) error
+	Err() error
+	Close()
+}
+
+type cloneQuery func(context.Context, string, ...any) (cloneRows, error)
+
+// cloneVerdictAdmission admits a clone verdict only when the verdict
+// ceremony was issued after the stored counter was committed. An
+// authenticator cannot answer a challenge issued later with a lower counter,
+// but an older ceremony answered out of order can. The stored counter's commit
+// is bounded by the expiry of the ceremony whose effect produced the current
+// record, so the verdict ceremony's issue time (expiry minus the fixed
+// five-minute lifetime) must not precede it. Otherwise, or when no producing
+// effect is found, the assertion is a plain denial.
+func cloneVerdictAdmission(ctx context.Context, query cloneQuery, m webauthn.AssertionMutation) error {
+	before, e := json.Marshal(m.Before)
+	if e != nil {
+		return identity.InvalidInputError{Field: "credential"}
+	}
+	// A passkey-first signup effect has no user yet; the exact credential
+	// record still identifies its producing effect within the tenant.
+	rows, e := query(ctx, `SELECT max((ceremony->>'ExpiresAt')::timestamptz) FROM webauthn.effects WHERE tenant_id=$1 AND (user_id=$2 OR user_id IS NULL) AND after_credential=$3::jsonb AND ceremony<>'null'::jsonb`, string(m.Before.TenantID), string(m.Before.UserID), string(before))
+	if e != nil {
+		return e
+	}
+	defer rows.Close()
+	var last *time.Time
+	if !rows.Next() {
+		if e = rows.Err(); e != nil {
+			return e
+		}
+		return webauthn.Denied{}
+	}
+	if e = rows.Scan(&last); e != nil {
+		return e
+	}
+	if e = rows.Err(); e != nil {
+		return e
+	}
+	if last == nil || m.Ceremony.ExpiresAt.Add(-5*time.Minute).Before(*last) {
+		return webauthn.Denied{}
+	}
+	return nil
 }

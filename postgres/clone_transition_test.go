@@ -14,7 +14,7 @@ func TestCloneTransitionAcceptsOnlyExactVerdictSuccessor(t *testing.T) {
 		t.Fatal("ordinary transition rejected")
 	}
 	verdict := before
-	verdict.Compromised, verdict.Version = true, 4
+	verdict.Compromised, verdict.PublicKey, verdict.Version = true, nil, 4
 	if !cloneTransition(webauthn.AssertionMutation{Before: before, After: verdict, Clone: true}) {
 		t.Fatal("exact verdict successor rejected")
 	}
@@ -29,6 +29,7 @@ func TestCloneTransitionAcceptsOnlyExactVerdictSuccessor(t *testing.T) {
 		},
 		"counterless":  func(m *webauthn.AssertionMutation) { m.Before.Counter, m.After.Counter = 0, 0 },
 		"counter-risk": func(m *webauthn.AssertionMutation) { m.CounterRisk = true },
+		"key-kept":     func(m *webauthn.AssertionMutation) { m.After.PublicKey = m.Before.PublicKey },
 		"key-changed":  func(m *webauthn.AssertionMutation) { m.After.PublicKey = []byte{3} },
 	} {
 		m := webauthn.AssertionMutation{Before: before, After: verdict, Clone: true}
