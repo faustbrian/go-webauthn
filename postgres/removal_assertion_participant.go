@@ -107,7 +107,7 @@ func (p *RemovalAssertionFinalization) Validate(c identity.Command, plan kernel.
 	if !p.usable() {
 		return webauthn.Invalid{Field: "removal_assertion"}
 	}
-	return validateAssertion(c, plan, p.state.source.assertion.Context, p.state.digest, true, false, false, true)
+	return validateAssertion(c, plan, p.state.source.assertion.Context, p.state.digest, true, false, false, true, false)
 }
 
 func (p *RemovalAssertionFinalization) bind(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, c identity.Command, apply bool) error {
@@ -115,7 +115,7 @@ func (p *RemovalAssertionFinalization) bind(ctx context.Context, w kernel.Work, 
 		return webauthn.Invalid{Field: "removal_assertion"}
 	}
 	s := p.state
-	if err := bindAssertion(ctx, w, owner, c, s.source, s.digest, s.source.assertion.Context, true, false, false, true, apply); err != nil {
+	if err := bindAssertion(ctx, w, owner, c, s.source, s.digest, s.source.assertion.Context, true, false, false, true, false, apply); err != nil {
 		return err
 	}
 	if apply {
@@ -259,7 +259,7 @@ func (p *RemovalAssertionFinalization) Result(r identity.CommandResult) (webauth
 		return webauthn.Credential{}, webauthn.Invalid{Field: "removal_assertion_result"}
 	}
 	p.state.source.participantReleased = true
-	if err := assertionResult(p.state.source, r, true, false, true); err != nil {
+	if err := assertionResult(p.state.source, r, true, false, true, false); err != nil {
 		return webauthn.Credential{}, err
 	}
 	return p.state.source.assertion.After, nil
@@ -279,7 +279,7 @@ func (s *Store) RecoverRemovalAssertion(ctx context.Context, w kernel.RecoveryWo
 		return kernel.RecoveryUnknown, err
 	}
 	finish := f.Operation == removalAssertionOperation(true)
-	if f.Contributor != registrationDescriptor() || !finish && f.Operation != removalAssertionOperation(false) || b.ActorKind != authorization.SubjectUser || b.UserID == "" || string(b.ActorID) != string(b.UserID) || b.AnonymousFlowID != "" || !assertionLifecycle(&l, finish, false, true) {
+	if f.Contributor != registrationDescriptor() || !finish && f.Operation != removalAssertionOperation(false) || b.ActorKind != authorization.SubjectUser || b.UserID == "" || string(b.ActorID) != string(b.UserID) || b.AnonymousFlowID != "" || !assertionLifecycle(&l, finish, false, true, false) {
 		return kernel.RecoveryUnknown, webauthn.Denied{}
 	}
 	rows, err := w.Query(ctx, `SELECT 1 FROM webauthn.effects WHERE command_id=$1`, string(b.CommandID))

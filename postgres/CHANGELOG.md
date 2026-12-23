@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Finalize a selected clone verdict only through the discoverable assertion
+  participant under the passkey `signin-verify.compromise-v1` command and
+  `identity.passkey.mark_compromised` lifecycle. The standalone and identified
+  assertion paths refuse it; malformed verdict transitions are rejected.
+
 - Add `SecurityKeyAdminRemoval`, a protocol participant for the exact
   administrative MFA reset parent (`identity.admin.mfa-reset`, a distinct
   administrator actor, the `factor.reset.v1` lifecycle). In the parent's Work it

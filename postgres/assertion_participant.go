@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 	"strings"
 	"time"
 
@@ -132,7 +133,7 @@ func (s *Store) PreauthAssertionFinalization(input webauthn.AssertionTransition)
 
 func (s *Store) assertionFinalization(input webauthn.AssertionTransition, preauth bool) (*AssertionFinalization, error) {
 	m, err := input.Mutation()
-	if !s.usable() || err != nil || !assertionIntent(m.Ceremony.Intent, preauth) || !assertionContext(m.Context, preauth) || m.Ceremony.Intent.Context.ActorID != m.Context.ActorID || !registrationAlgorithm(m.Before.Algorithm, m.Ceremony.Intent.Algorithms) || m.After.Algorithm != m.Before.Algorithm || m.Before.TenantID != m.Context.TenantID || m.Before.UserID != m.Context.UserID || m.After.TenantID != m.Context.TenantID || m.After.UserID != m.Context.UserID || !bytes.Equal(m.Before.UserHandle, m.Ceremony.Intent.UserHandle) {
+	if !s.usable() || err != nil || !cloneTransition(m) || m.Clone || !assertionIntent(m.Ceremony.Intent, preauth) || !assertionContext(m.Context, preauth) || m.Ceremony.Intent.Context.ActorID != m.Context.ActorID || !registrationAlgorithm(m.Before.Algorithm, m.Ceremony.Intent.Algorithms) || m.After.Algorithm != m.Before.Algorithm || m.Before.TenantID != m.Context.TenantID || m.Before.UserID != m.Context.UserID || m.After.TenantID != m.Context.TenantID || m.After.UserID != m.Context.UserID || !bytes.Equal(m.Before.UserHandle, m.Ceremony.Intent.UserHandle) {
 		return nil, webauthn.Invalid{Field: "assertion_finalization"}
 	}
 	digest, err := assertionDigest(m)
@@ -192,7 +193,10 @@ func updateAssertionOperation(finish bool) identity.FeatureOperation {
 	return op
 }
 
-func assertionProfileOperation(finish, update, removal bool, scope webauthn.CeremonyContext) identity.FeatureOperation {
+func assertionProfileOperation(finish, update, removal, compromise bool, scope webauthn.CeremonyContext) identity.FeatureOperation {
+	if compromise && finish {
+		return compromiseAssertionOperation()
+	}
 	if removal {
 		return removalAssertionOperation(finish)
 	}
@@ -202,9 +206,12 @@ func assertionProfileOperation(finish, update, removal bool, scope webauthn.Cere
 	return assertionScopeOperation(finish, scope)
 }
 
-func assertionLifecycle(l *kernel.LifecyclePlan, finish, update, removal bool) bool {
+func assertionLifecycle(l *kernel.LifecyclePlan, finish, update, removal, compromise bool) bool {
 	if l == nil {
 		return false
+	}
+	if compromise {
+		return finish && l.EventType == compromiseEvent && l.EventIndex == 0 && l.BeforeVersion > 0 && l.BeforeVersion != math.MaxUint64 && l.AfterVersion == l.BeforeVersion+1
 	}
 	if update || removal {
 		if l.EventIndex != 0 {
@@ -222,9 +229,9 @@ func assertionLifecycle(l *kernel.LifecyclePlan, finish, update, removal bool) b
 	return l.BeforeVersion == 0 && l.AfterVersion == 1
 }
 
-func validateAssertion(c identity.Command, plan kernel.CommandPlan, scope webauthn.CeremonyContext, digest [32]byte, finish, preauth, update, removal bool) error {
+func validateAssertion(c identity.Command, plan kernel.CommandPlan, scope webauthn.CeremonyContext, digest [32]byte, finish, preauth, update, removal, compromise bool) error {
 	s, ok := c.Feature()
-	if !ok || s.Operation != assertionProfileOperation(finish, update, removal, scope) || plan.Feature == nil || plan.Feature.Operation != s.Operation || plan.Feature.Contributor != registrationDescriptor() || !assertionLifecycle(plan.Lifecycle, finish, update, removal) {
+	if !ok || s.Operation != assertionProfileOperation(finish, update, removal, compromise, scope) || plan.Feature == nil || plan.Feature.Operation != s.Operation || plan.Feature.Contributor != registrationDescriptor() || !assertionLifecycle(plan.Lifecycle, finish, update, removal, compromise) {
 		return webauthn.Invalid{Field: "assertion_parent"}
 	}
 	b := s.Binding
@@ -271,7 +278,7 @@ func (p *AssertionCreation) Validate(c identity.Command, plan kernel.CommandPlan
 	if err != nil {
 		return err
 	}
-	return validateAssertion(c, plan, i.Context, p.digest, false, p.preauth, p.update, p.removal)
+	return validateAssertion(c, plan, i.Context, p.digest, false, p.preauth, p.update, p.removal, false)
 }
 
 // Validate requires the exact selected parent and immutable original verified
@@ -280,7 +287,7 @@ func (p *AssertionFinalization) Validate(c identity.Command, plan kernel.Command
 	if p == nil || p.phase == nil {
 		return webauthn.Invalid{Field: "assertion_finalization"}
 	}
-	return validateAssertion(c, plan, p.parentContext(), p.digest, true, p.preauth, p.update, false)
+	return validateAssertion(c, plan, p.parentContext(), p.digest, true, p.preauth, p.update, false, p.compromise())
 }
 
 // Generate runs once after acknowledged new parent reservation and before Work
@@ -299,7 +306,7 @@ func (p *AssertionCreation) Generate(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-func bindAssertion(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, c identity.Command, p *phase, digest [32]byte, scope webauthn.CeremonyContext, finish, preauth, update, removal, apply bool) error {
+func bindAssertion(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, c identity.Command, p *phase, digest [32]byte, scope webauthn.CeremonyContext, finish, preauth, update, removal, compromise, apply bool) error {
 	if ctx == nil || p == nil || owner == nil {
 		return webauthn.Invalid{Field: "assertion_work"}
 	}
@@ -312,7 +319,7 @@ func bindAssertion(ctx context.Context, w kernel.Work, owner kernel.FeatureExecu
 	if err != nil {
 		return err
 	}
-	if err = validateAssertion(c, kernel.CommandPlan{Feature: &f, Lifecycle: &l}, scope, digest, finish, preauth, update, removal); err != nil {
+	if err = validateAssertion(c, kernel.CommandPlan{Feature: &f, Lifecycle: &l}, scope, digest, finish, preauth, update, removal, compromise); err != nil {
 		return err
 	}
 	if !apply {
@@ -342,7 +349,7 @@ func (p *AssertionCreation) Apply(ctx context.Context, w kernel.Work, owner kern
 	if err != nil {
 		return err
 	}
-	if err = bindAssertion(ctx, w, owner, c, p.phase, p.digest, i.Context, false, p.preauth, p.update, p.removal, true); err != nil {
+	if err = bindAssertion(ctx, w, owner, c, p.phase, p.digest, i.Context, false, p.preauth, p.update, p.removal, false, true); err != nil {
 		return err
 	}
 	if err = p.phase.current(ctx, w); err != nil {
@@ -355,7 +362,7 @@ func (p *AssertionCreation) Apply(ctx context.Context, w kernel.Work, owner kern
 		return err
 	}
 	p.phase.applied = true
-	return checkAssertion(ctx, w, owner, c, p.phase, p.digest, i.Context, false, p.preauth, p.update, p.removal)
+	return checkAssertion(ctx, w, owner, c, p.phase, p.digest, i.Context, false, p.preauth, p.update, p.removal, false)
 }
 
 // Apply consumes the exact verified ceremony and stages its counter/backup/
@@ -365,7 +372,7 @@ func (p *AssertionFinalization) Apply(ctx context.Context, w kernel.Work, owner 
 	if p == nil || p.phase == nil || p.phase.participantReleased || p.phase.applied {
 		return webauthn.Invalid{Field: "assertion_finalization"}
 	}
-	if err := bindAssertion(ctx, w, owner, c, p.phase, p.digest, p.parentContext(), true, p.preauth, p.update, false, true); err != nil {
+	if err := bindAssertion(ctx, w, owner, c, p.phase, p.digest, p.parentContext(), true, p.preauth, p.update, false, p.compromise(), true); err != nil {
 		return err
 	}
 	if err := p.phase.current(ctx, w); err != nil {
@@ -378,11 +385,11 @@ func (p *AssertionFinalization) Apply(ctx context.Context, w kernel.Work, owner 
 		return err
 	}
 	p.phase.applied = true
-	return checkAssertion(ctx, w, owner, c, p.phase, p.digest, p.parentContext(), true, p.preauth, p.update, false)
+	return checkAssertion(ctx, w, owner, c, p.phase, p.digest, p.parentContext(), true, p.preauth, p.update, false, p.compromise())
 }
 
-func checkAssertion(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, c identity.Command, p *phase, digest [32]byte, scope webauthn.CeremonyContext, finish, preauth, update, removal bool) error {
-	if err := bindAssertion(ctx, w, owner, c, p, digest, scope, finish, preauth, update, removal, false); err != nil {
+func checkAssertion(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, c identity.Command, p *phase, digest [32]byte, scope webauthn.CeremonyContext, finish, preauth, update, removal, compromise bool) error {
+	if err := bindAssertion(ctx, w, owner, c, p, digest, scope, finish, preauth, update, removal, compromise, false); err != nil {
 		return err
 	}
 	if !p.applied {
@@ -415,7 +422,7 @@ func (p *AssertionCreation) Check(ctx context.Context, w kernel.Work, owner kern
 	if err != nil {
 		return err
 	}
-	return checkAssertion(ctx, w, owner, c, p.phase, p.digest, i.Context, false, p.preauth, p.update, p.removal)
+	return checkAssertion(ctx, w, owner, c, p.phase, p.digest, i.Context, false, p.preauth, p.update, p.removal, false)
 }
 
 // Check preserves original verified ceremony limits in final precommit. It
@@ -424,10 +431,10 @@ func (p *AssertionFinalization) Check(ctx context.Context, w kernel.Work, owner 
 	if p == nil || p.phase == nil {
 		return webauthn.Invalid{Field: "assertion_finalization"}
 	}
-	return checkAssertion(ctx, w, owner, c, p.phase, p.digest, p.parentContext(), true, p.preauth, p.update, false)
+	return checkAssertion(ctx, w, owner, c, p.phase, p.digest, p.parentContext(), true, p.preauth, p.update, false, p.compromise())
 }
 
-func assertionResult(p *phase, r identity.CommandResult, finish, update, removal bool) error {
+func assertionResult(p *phase, r identity.CommandResult, finish, update, removal, compromise bool) error {
 	if p == nil {
 		return webauthn.Invalid{Field: "assertion_result"}
 	}
@@ -440,7 +447,7 @@ func assertionResult(p *phase, r identity.CommandResult, finish, update, removal
 	if !p.applied {
 		return webauthn.Replay{CommandID: r.Binding.CommandID}
 	}
-	if r.Binding != p.binding || r.Feature == nil || r.Feature.Operation != assertionProfileOperation(finish, update, removal, p.ceremony.Intent.Context) || r.Feature.BeforeVersion != p.before || r.Feature.AfterVersion != p.after {
+	if r.Binding != p.binding || r.Feature == nil || r.Feature.Operation != assertionProfileOperation(finish, update, removal, compromise, p.ceremony.Intent.Context) || r.Feature.BeforeVersion != p.before || r.Feature.AfterVersion != p.after {
 		return webauthn.Unavailable{}
 	}
 	return nil
@@ -455,7 +462,7 @@ func (p *AssertionCreation) Result(r identity.CommandResult) (webauthn.CeremonyR
 		return webauthn.CeremonyRecord{}, webauthn.Challenge{}, webauthn.Invalid{Field: "assertion_result"}
 	}
 	p.phase.participantReleased = true
-	if err := assertionResult(p.phase, r, false, p.update, p.removal); err != nil {
+	if err := assertionResult(p.phase, r, false, p.update, p.removal, false); err != nil {
 		p.Discard()
 		return webauthn.CeremonyRecord{}, webauthn.Challenge{}, err
 	}
@@ -472,7 +479,7 @@ func (p *AssertionFinalization) Result(r identity.CommandResult) (webauthn.Crede
 		return webauthn.Credential{}, webauthn.Invalid{Field: "assertion_result"}
 	}
 	p.phase.participantReleased = true
-	if err := assertionResult(p.phase, r, true, p.update, false); err != nil {
+	if err := assertionResult(p.phase, r, true, p.update, false, p.compromise()); err != nil {
 		return webauthn.Credential{}, err
 	}
 	return p.phase.assertion.After, nil
@@ -517,10 +524,10 @@ func (s *Store) recoverAssertion(ctx context.Context, w kernel.RecoveryWork, own
 	anonymousOperation.SubjectRequirement = identity.FeatureSubjectAnonymousFlow
 	anonymousCreation := f.Operation == anonymousOperation && b.ActorKind == authorization.SubjectServiceAccount && b.UserID == "" && b.ActorID != "" && b.AnonymousFlowID != ""
 	identified := (f.Operation == assertionOperation(false) || f.Operation == assertionOperation(true)) && (self || serviceCreation)
-	valid := (identified || anonymousCreation) && assertionLifecycle(&l, false, false, false)
+	valid := (identified || anonymousCreation) && assertionLifecycle(&l, false, false, false, false)
 	if update {
 		finish := f.Operation == updateAssertionOperation(true)
-		valid = self && (finish || f.Operation == updateAssertionOperation(false)) && assertionLifecycle(&l, finish, true, false)
+		valid = self && (finish || f.Operation == updateAssertionOperation(false)) && assertionLifecycle(&l, finish, true, false, false)
 	}
 	if f.Contributor != registrationDescriptor() || !valid {
 		return kernel.RecoveryUnknown, webauthn.Denied{}
@@ -557,4 +564,31 @@ func (AssertionCreation) MarshalJSON() ([]byte, error) {
 // MarshalJSON rejects accidental export of provisional verifier custody.
 func (AssertionFinalization) MarshalJSON() ([]byte, error) {
 	return nil, webauthn.Invalid{Field: "assertion_participant"}
+}
+
+const compromiseEvent = "identity.passkey.mark_compromised"
+
+// compromiseAssertionOperation is the passkey signin command that records a
+// selected clone verdict instead of issuing a session.
+func compromiseAssertionOperation() identity.FeatureOperation {
+	return identity.FeatureOperation{Owner: "passkey", OperationID: "identity.passkey.signin-verify", SchemaID: "identity.passkey.signin-verify.compromise-v1", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired}
+}
+
+// compromise reports whether this finalization carries a clone verdict. Such
+// a transition is bound only to the compromise command, never to signin.
+func (p *AssertionFinalization) compromise() bool {
+	return p != nil && p.phase != nil && p.phase.assertion != nil && p.phase.assertion.Clone
+}
+
+// cloneTransition reports whether m is a well-formed transition for its own
+// kind. An ordinary transition never marks compromise; a verdict transition
+// marks exactly a live non-backup-eligible credential compromised, keeping
+// its counter and every other field and advancing only its version.
+func cloneTransition(m webauthn.AssertionMutation) bool {
+	if !m.Clone {
+		return !m.Before.Compromised && !m.After.Compromised
+	}
+	expected := m.Before
+	expected.Compromised, expected.Version = true, m.Before.Version+1
+	return !m.Before.Compromised && !m.Before.BackupEligible && m.Before.Counter > 0 && m.Before.Version != math.MaxUint64 && !m.CounterRisk && reflect.DeepEqual(expected, m.After)
 }

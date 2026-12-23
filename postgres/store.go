@@ -218,7 +218,9 @@ func (s *Store) FinalizeRegistration(ctx context.Context, t webauthn.Registratio
 }
 func (s *Store) FinalizeAssertion(ctx context.Context, t webauthn.AssertionTransition) (webauthn.Credential, identity.CommitOutcome, error) {
 	m, e := t.Mutation()
-	if e != nil || ctx == nil || !s.usable() {
+	// A clone verdict is recorded only under a consumer's compromise command
+	// in a composed Work, never by the standalone assertion command.
+	if e != nil || ctx == nil || !s.usable() || !cloneTransition(m) || m.Clone {
 		return webauthn.Credential{}, identity.CommitOutcomeInvalid, webauthn.Invalid{Field: "assertion"}
 	}
 	p := &phase{store: s, assertion: &m, ceremony: m.Ceremony}
