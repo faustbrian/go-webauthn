@@ -49,8 +49,11 @@ github.com/faustbrian/go-clock v1.2.0 h1:vy2700wB/gaXRgW7zWw1iF7twxrKDyL3dSd3fz1
 github.com/faustbrian/go-clock v1.2.0/go.mod h1:ZU+wKx09xmXbtOf+swccuicq5Bkezby3k49uk7PCoA0=
 github.com/faustbrian/go-correlation v1.1.2 h1:G8J8OCihwgYf9eNzmTbt8790q277b7bOb9q3+TGB4iw=
 github.com/faustbrian/go-correlation v1.1.2/go.mod h1:rzJzNfqfY8DEBD8/qCEGSu9mtCSmNvTcMBABz9wMyn0=
+github.com/faustbrian/go-identifier v1.0.0 h1:5lXZbS2wK4NelWv4ekRocwOwjkWt1ch/nh7TScxsFO4=
 github.com/faustbrian/go-identifier/v2 v2.0.3-0.20261015083104-9892f17723c0 h1:9c8SSljpleYeVm7JKTCmi/onICCAc/DjX2RoHm9MXog=
 github.com/faustbrian/go-identifier/v2 v2.0.3-0.20261015083104-9892f17723c0/go.mod h1:Js70Ed9P2OFoP6fWMgJvzPb29O+sauJo687HIMK/ApU=
+github.com/faustbrian/go-identifier/v3 v3.0.0 h1:IIBrtZvJgyUcyNtrKheSg+aza/jBGEoBYTvp67ttseo=
+github.com/faustbrian/go-identifier/v3 v3.0.0/go.mod h1:RBaDohcx8QMahRc2MLKDsrfI4STL5YvrYeJ4nFGpwZ0=
 github.com/faustbrian/go-identity v0.0.0-20261215234454-565a6689f618 h1:FDG6zEzKYnSZzGfuNrB3SKtR8OVduRKsg94Hy+CwQwQ=
 github.com/faustbrian/go-identity v0.0.0-20261215234454-565a6689f618/go.mod h1:rQVYCYlE7Yqc2aXGqHaOyVUsKECbBZOZVNJqEM4AmH4=
 github.com/faustbrian/go-identity/postgres v0.0.0-20261215234454-565a6689f618 h1:eUImJZYDubqTDF+IVHBggzPAVgZnSoQ5c5xukuD297M=
@@ -79,6 +82,8 @@ github.com/faustbrian/go-webauthn v0.0.0-20261113073617-d7f4fe527c15 h1:EGBGWwLL
 github.com/faustbrian/go-webauthn v0.0.0-20261113073617-d7f4fe527c15/go.mod h1:GEdL4XWkuetUkfxRonD6dyoLxn6sTmrPruYVrx6RoHs=
 github.com/faustbrian/go-webauthn v0.0.0-20261220043835-d68f8af7b419 h1:yrSvePTKKj7bDHvKBjYzajUG3Zu7murtUo4AqIH5abg=
 github.com/faustbrian/go-webauthn v0.0.0-20261220043835-d68f8af7b419/go.mod h1:FvWkJRyY52CwasQ4OXE68JKDv2hSdXjPBG3v+uTqw1w=
+github.com/faustbrian/go-webauthn v0.0.0-20261223231610-295e3f51c7e3 h1:0ADUaJkhSjfiucdTZYLlNMEF0uET78FVmgMe+OmdtFU=
+github.com/faustbrian/go-webauthn v0.0.0-20261223231610-295e3f51c7e3/go.mod h1:/4qdtdWsP/+eBzErGncb5qfTjOZvnoSjANmSiSSU+/A=
 github.com/felixge/httpsnoop v1.1.0 h1:3YtUj32ZZkqZtt3sZZsClsymw/QDuVfpNhoA31zeORc=
 github.com/felixge/httpsnoop v1.1.0/go.mod h1:Zqxgdd+1Rkcz8euOqdr7lqgCRJztwr5hp9vDSi5UZCE=
 github.com/go-logr/logr v1.4.4 h1:tG4xh9yMsRCAiodLVTxyrkzSZ9+o0L1Kg/+cPVcbP/8=
