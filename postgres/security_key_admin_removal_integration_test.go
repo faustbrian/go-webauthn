@@ -20,11 +20,14 @@ import (
 )
 
 // securityKeyAdminResetOwner is the registered administrative MFA reset
-// parent; the approval and factor erasure belong to the MFA owner and are not
-// simulated here. It only applies and checks the protocol removal.
+// parent. The approval and factor erasure belong to the MFA owner and are not
+// simulated here. It applies and checks the protocol removal, then advances the
+// factor authority and records that action for the kernel's factor-reset
+// cascade, as the MFA owner must before the reset can commit.
 type securityKeyAdminResetOwner struct {
 	removal   *webauthnpg.SecurityKeyAdminRemoval
 	command   identity.Command
+	policy    kernel.FactorResetCascadePolicy
 	denyCheck bool
 	applied   int
 	applyErr  error
@@ -48,7 +51,66 @@ func (p *securityKeyAdminResetOwner) ApplyFeature(ctx context.Context, w kernel.
 		return identity.FeatureReceipt{}, err
 	}
 	p.applied++
-	return identity.FeatureReceipt{Operation: securityKeyAdminResetTestOperation(), BeforeVersion: 1, AfterVersion: 2}, nil
+	receipt := identity.FeatureReceipt{Operation: securityKeyAdminResetTestOperation(), BeforeVersion: 1, AfterVersion: 2}
+	b, _, _, err := w.FeatureScope(p)
+	if err != nil {
+		return identity.FeatureReceipt{}, err
+	}
+	if _, err := w.Exec(ctx, `UPDATE identity_mfa.factor_authorities SET version=version+1 WHERE tenant_id=$1 AND user_id=$2 AND version=1`, string(b.TenantID), string(b.UserID)); err != nil {
+		return identity.FeatureReceipt{}, err
+	}
+	if err := w.RecordAdminMFAResetFactorAction(ctx, p, c, receipt, p.policy); err != nil {
+		return identity.FeatureReceipt{}, err
+	}
+	return receipt, nil
+}
+
+// installFactorResetHistory adds the kernel's status, identifier-removal and
+// factor-reset cascade history on top of the base fixture schema, plus a
+// minimal stand-in for the MFA owner's factor authority row of each user.
+func installFactorResetHistory(t *testing.T, f *securityKeyAssertionFixture) {
+	t.Helper()
+	var installed bool
+	if err := f.pool.Raw().QueryRow(f.ctx, `SELECT to_regclass('identity_mfa.factor_authorities') IS NOT NULL`).Scan(&installed); err != nil {
+		t.Fatal(err)
+	}
+	if !installed {
+		base, err := (kernel.MigrationSource{}).Load(f.ctx)
+		if err != nil || len(base) == 0 {
+			t.Fatal("kernel base history", err)
+		}
+		v := base[len(base)-1].Version()
+		history, err := (kernel.FactorResetCascadeMigrationSource{Base: kernel.IdentifierRemovalCascadeMigrationSource{Base: kernel.StatusMigrationSource{Base: kernel.MigrationSource{}, Version: v + 1}, Version: v + 2}, Version: v + 3, ValidationVersion: v + 4}).Load(f.ctx)
+		if err != nil {
+			t.Fatal("factor reset history", err)
+		}
+		for _, step := range history {
+			if step.Version() > v {
+				if _, err = f.pool.Raw().Exec(f.ctx, step.UpSQL()); err != nil {
+					t.Fatal("factor reset migration", step.Name(), err)
+				}
+			}
+		}
+		if _, err = f.pool.Raw().Exec(f.ctx, `CREATE SCHEMA identity_mfa; CREATE TABLE identity_mfa.factor_authorities(tenant_id identity.directory_id NOT NULL, user_id identity.directory_id NOT NULL, version identity.version NOT NULL, PRIMARY KEY(tenant_id,user_id), FOREIGN KEY(tenant_id,user_id) REFERENCES identity.users(tenant_id,user_id))`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.pool.Raw().Exec(f.ctx, `INSERT INTO identity_mfa.factor_authorities(tenant_id,user_id,version) SELECT tenant_id,user_id,1 FROM identity.users ON CONFLICT DO NOTHING`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func securityKeyAdminResetPolicy(t *testing.T) kernel.FactorResetCascadePolicy {
+	t.Helper()
+	c := kernel.FactorResetCascadeConfig{PolicyVersion: 1, MaximumDuration: time.Hour, ConsumerContracts: map[string]kernel.StatusConsumerContract{}}
+	for i, consumer := range identity.FactorResetConsumers() {
+		c.ConsumerContracts[consumer] = kernel.StatusConsumerContract{Version: uint32(i + 1), Fingerprint: [32]byte{byte(i + 1)}}
+	}
+	p, err := kernel.NewFactorResetCascadePolicy(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
 func (p *securityKeyAdminResetOwner) CheckFeatureCommit(ctx context.Context, w kernel.Work, c identity.Command) error {
 	if err := p.removal.Check(ctx, w, p, c); err != nil {
@@ -83,6 +145,12 @@ func runSecurityKeyAdminReset(t *testing.T, f *securityKeyAssertionFixture, targ
 
 func runSecurityKeyAdminResetIn(t *testing.T, f *securityKeyAssertionFixture, tenant identity.TenantID, target identity.UserID, credential []byte, denyCheck bool) *securityKeyAdminResetRun {
 	t.Helper()
+	installFactorResetHistory(t, f)
+	policy := securityKeyAdminResetPolicy(t)
+	policyField, err := kernel.FactorResetCascadePolicyField(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
 	id, err := identity.NewCommandID()
 	if err != nil {
 		t.Fatal(err)
@@ -95,11 +163,11 @@ func runSecurityKeyAdminResetIn(t *testing.T, f *securityKeyAssertionFixture, te
 	op := securityKeyAdminResetTestOperation()
 	b := identity.CommandBinding{CommandID: id, TenantID: tenant, UserID: target, ActorID: "admin-a", ActorKind: authorization.SubjectUser, OperationID: op.OperationID, SchemaID: op.SchemaID, SchemaVersion: 1,
 		PolicyID: "security-key-admin-reset", PolicyVersion: 1, CorrelationID: scope.CorrelationID, RecordID: string(target)}
-	command, err := identity.NewFeatureCommand(identity.FeatureCommandSpec{Binding: b, Operation: op, Fields: []identity.FeatureField{{Name: "reset.reason", Value: identity.FeatureValue{Kind: identity.FeatureText, Text: "lost key"}}}})
+	command, err := identity.NewFeatureCommand(identity.FeatureCommandSpec{Binding: b, Operation: op, Fields: []identity.FeatureField{{Name: "reset.reason", Value: identity.FeatureValue{Kind: identity.FeatureText, Text: "lost key"}}, policyField}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := &securityKeyAdminResetRun{owner: &securityKeyAdminResetOwner{removal: removal, command: command, denyCheck: denyCheck}, b: b}
+	run := &securityKeyAdminResetRun{owner: &securityKeyAdminResetOwner{removal: removal, command: command, policy: policy, denyCheck: denyCheck}, b: b}
 	directory, err := kernel.NewRepository(f.pool, kernel.Config{MaximumDuration: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
@@ -122,16 +190,16 @@ func runSecurityKeyAdminResetIn(t *testing.T, f *securityKeyAssertionFixture, te
 	life := kernel.LifecyclePlan{EventType: "factor.reset.v1", BeforeVersion: 1, AfterVersion: 2}
 	builder, _ := audit.NewBuilder(audit.BuilderConfig{})
 	seed, err := builder.Build(audit.RecordInput{OccurredAt: time.Now().UTC().Truncate(time.Microsecond), Action: b.OperationID, Outcome: audit.OutcomeSucceeded, Actor: audit.ActorInput{Kind: audit.ActorHuman, ID: string(b.ActorID)},
-		Subject: audit.SubjectInput{Type: "factor", ID: b.RecordID}, Context: audit.ContextInput{TenantID: string(b.TenantID), CorrelationID: b.CorrelationID}, Policy: audit.PolicyMetadata{PolicyID: b.PolicyID, Version: "1"},
-		Changes: audit.ChangeSetInput{Redacted: true}, Attributes: map[string]string{"command.id": string(b.CommandID), "aggregate.type": "factor", "aggregate.id": b.RecordID, "aggregate.before_version": strconv.FormatUint(life.BeforeVersion, 10), "aggregate.after_version": strconv.FormatUint(life.AfterVersion, 10), "retention.class": "protected"}})
+		Subject: audit.SubjectInput{Type: "factor_authority", ID: b.RecordID}, Context: audit.ContextInput{TenantID: string(b.TenantID), CorrelationID: b.CorrelationID}, Policy: audit.PolicyMetadata{PolicyID: b.PolicyID, Version: "1"},
+		Changes: audit.ChangeSetInput{Redacted: true}, Attributes: map[string]string{"command.id": string(b.CommandID), "aggregate.type": "factor_authority", "aggregate.id": b.RecordID, "aggregate.before_version": strconv.FormatUint(life.BeforeVersion, 10), "aggregate.after_version": strconv.FormatUint(life.AfterVersion, 10), "retention.class": "protected"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	digest, err := kernel.FeatureAuditBindingDigest(b, op, "factor", seed)
+	digest, err := kernel.FeatureAuditBindingDigest(b, op, "factor_authority", seed)
 	if err != nil {
 		t.Fatal(err)
 	}
-	declaration := kernel.CommandPlan{Contributors: registry.Descriptors(), SubjectType: "factor", Feature: &kernel.FeatureRegistration{Contributor: run.owner.Descriptor(), Operation: op}, Lifecycle: &life,
+	declaration := kernel.CommandPlan{Contributors: registry.Descriptors(), SubjectType: "factor_authority", Feature: &kernel.FeatureRegistration{Contributor: run.owner.Descriptor(), Operation: op}, Lifecycle: &life,
 		Audits: []kernel.AuditPlan{{EventType: b.OperationID, SchemaVersion: 1, Required: true, RequiredRecordCount: 1, MaxRecordBytes: 16384, MaxAggregateBytes: 16384, RetentionPolicyVersion: 1, RetentionClass: "protected", BindingDigest: digest}}}
 	if run.plan, err = run.coord.PrepareCommandPlan(b, command, declaration); err != nil {
 		t.Fatal(err)

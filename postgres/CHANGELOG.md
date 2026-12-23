@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Require go-identity/postgres with the factor-reset cascade (via the
+  identity outbox pin). An administrative MFA reset parent must now record its
+  factor action for that cascade before `SecurityKeyAdminRemoval` can commit;
+  the participant itself is unchanged.
+
 - Finalize a selected clone verdict only through the discoverable assertion
   participant under the passkey `signin-verify.compromise-v1` command and
   `identity.passkey.mark_compromised` lifecycle. The standalone and identified
