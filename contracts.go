@@ -44,6 +44,16 @@ type CloneDetected struct{ CommandID identity.CommandID }
 
 func (CloneDetected) Error() string { return "webauthn: denied" }
 
+// As makes a CloneDetected match Denied, so consumers that classify an
+// ordinary denial treat the verdict identically.
+func (CloneDetected) As(target any) bool {
+	denied, ok := target.(*Denied)
+	if ok {
+		*denied = Denied{}
+	}
+	return ok
+}
+
 // UnknownCommit requires recovery of this exact original command, not a new ID.
 type UnknownCommit struct{ CommandID identity.CommandID }
 
@@ -270,9 +280,10 @@ type Credential struct {
 	BackupState    bool
 	Extensions     ExtensionOutputSet
 	Version        uint64
-	// Compromised is the durable clone verdict. A compromised credential is
-	// denied before any signature work; nothing clears it. Omitted when false
-	// so records stored before this field keep their exact bytes.
+	// Compromised is the durable clone verdict. The verdict successor also
+	// erases PublicKey, so binaries without this field deny it too. It is
+	// denied before any signature work and nothing clears it. Omitted when
+	// false so records stored before this field keep their exact bytes.
 	Compromised bool `json:",omitempty"`
 }
 
@@ -322,7 +333,8 @@ type AssertionMutation struct {
 	ResponseDigest [32]byte
 	CounterRisk    bool
 	// Clone marks a selected clone verdict: After is Before marked compromised
-	// with its version advanced and counter unchanged. It never authenticates.
+	// with its key erased, version advanced and counter unchanged. It never
+	// authenticates.
 	Clone bool `json:",omitempty"`
 }
 

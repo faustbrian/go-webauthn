@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"testing"
 )
 
@@ -41,7 +42,7 @@ func TestCloneVerdictOnlyForGenuineNonSyncedCounterRegression(t *testing.T) {
 		t.Fatal("unselected verdict produced a transition", err)
 	}
 	after, risk, clone, err := assertionVerdict(b, client, r, before, true)
-	if err != nil || !clone || risk || !after.Compromised || after.Counter != 5 || after.Version != 4 || before.Compromised {
+	if err != nil || !clone || risk || !after.Compromised || after.PublicKey != nil || after.Counter != 5 || after.Version != 4 || before.Compromised || len(before.PublicKey) == 0 {
 		t.Fatal("genuine regression did not yield an exact compromised successor", err)
 	}
 	// A forged signature with the same regressed counter is an ordinary
@@ -65,10 +66,19 @@ func TestCloneVerdictOnlyForGenuineNonSyncedCounterRegression(t *testing.T) {
 	if after, _, clone, err := assertionVerdict(advanced, ac, ar, ab, true); err != nil || clone || after.Compromised || after.Counter != 6 {
 		t.Fatal("advancing counter became a verdict", err)
 	}
-	// A compromised credential is denied before signature work.
+	// A compromised credential is denied before signature work: even a
+	// forged signature returns the same plain denial, never a verdict.
 	compromised := cloneCredential(ab)
 	compromised.Compromised = true
-	if _, _, clone, err := assertionVerdict(advanced, ac, ar, compromised, true); err == nil || clone {
-		t.Fatal("compromised credential verified again")
+	forged := advanced
+	forged.Response.Signature = base64.RawURLEncoding.EncodeToString(make([]byte, 64))
+	for _, response := range []browserResponse{advanced, forged} {
+		if _, _, clone, err := assertionVerdict(response, ac, ar, compromised, true); !errors.As(err, new(Denied)) || clone {
+			t.Fatal("compromised credential reached verification", err)
+		}
+	}
+	var denied Denied
+	if !errors.As(error(CloneDetected{}), &denied) || (CloneDetected{}).Error() != (Denied{}).Error() {
+		t.Fatal("clone verdict is distinguishable from an ordinary denial")
 	}
 }

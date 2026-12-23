@@ -249,7 +249,7 @@ func assertionTransition(b browserResponse, client []byte, r CeremonyRecord, bef
 		// The signature is genuine, so this is clone evidence, not a failed
 		// assertion. The caller decides whether to record the verdict.
 		cloned := cloneCredential(before)
-		cloned.Compromised = true
+		cloned.Compromised, cloned.PublicKey = true, nil
 		cloned.Version++
 		return cloned, false, true, nil
 	}

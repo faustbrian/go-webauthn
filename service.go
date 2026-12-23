@@ -299,7 +299,9 @@ func (s *service) verifyAssertion(ctx context.Context, r VerifyAssertionRequest,
 	if e != nil || before.TenantID != r.Context.TenantID || !discoverable && before.UserID != r.Context.UserID || before.RPID != ceremony.Intent.RPID || !bytes.Equal(before.ID, id) || !discoverable && (!bytes.Equal(before.UserHandle, ceremony.Intent.UserHandle) || before.Version != r.ExpectedCredentialVersion) || !allowsAlgorithm(ceremony.Intent.Algorithms, Algorithm(before.Algorithm)) || before.BackupState && !before.BackupEligible {
 		return VerifiedAssertion{}, Denied{}
 	}
-	after, risk, clone, e := assertionVerdict(b, client, ceremony, before, s.config.CloneVerdict)
+	// A verdict is computed only where it can be recorded: the discoverable
+	// participant. Identified assertions keep the plain denial.
+	after, risk, clone, e := assertionVerdict(b, client, ceremony, before, s.config.CloneVerdict && discoverable)
 	if e != nil {
 		return VerifiedAssertion{}, e
 	}
