@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Add `UserAnonymizeContributor`, the `webauthn` consumer of user
+  anonymization, and `UserAnonymizeMigrationSource`. In bounded batches under
+  the kernel's pending admission and lawful-hold lock it turns each of the
+  user's credentials into a keyless tombstone that keeps its RP, credential ID
+  and user handle, deletes the user's ceremonies, and empties every JSON
+  snapshot of the user's effects, keeping their IDs as pseudonymous evidence.
+  The final batch stores one signed `LifecycleAcknowledgementV1` (applied, or
+  not-applicable when the user had no WebAuthn rows), which `Status` and the
+  trusted same-primary `ReadUserAnonymizeWebAuthnCompletion` authenticate.
+
 - Require go-identity/postgres with the factor-reset cascade (via the
   identity outbox pin). An administrative MFA reset parent must now record its
   factor action for that cascade before `SecurityKeyAdminRemoval` can commit;
