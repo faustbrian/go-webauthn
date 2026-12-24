@@ -37,6 +37,7 @@ type assertionOwner struct {
 	update                                   bool
 	removal                                  bool
 	compromise                               bool
+	compromiseIntent                         kernel.CredentialCompromiseIntent
 	recoveryStatus                           *kernel.RecoveryStatus
 	remainingID                              []byte
 	lifecycle                                kernel.LifecyclePlan
@@ -66,7 +67,7 @@ func (p *assertionOwner) FeatureOperations() []identity.FeatureOperation {
 
 // compromiseOperation is the passkey parent that records a clone verdict.
 func compromiseOperation() identity.FeatureOperation {
-	return identity.FeatureOperation{Owner: "passkey", OperationID: "identity.passkey.signin-verify", SchemaID: "identity.passkey.signin-verify.compromise-v1", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired}
+	return identity.FeatureOperation{Owner: "passkey", OperationID: "identity.passkey.mark-compromised", SchemaID: "identity.passkey.mark-compromised.clone-verdict-v1", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired}
 }
 
 func assertionOperation(finish bool) identity.FeatureOperation {
@@ -82,6 +83,14 @@ func updateAssertionOperation(finish bool) identity.FeatureOperation {
 		op.OperationID, op.SchemaID = "identity.passkey.update", "identity.passkey.update.assertion-v1"
 	}
 	return op
+}
+// CredentialCompromise maps the frozen verdict command to the kernel
+// credential-compromise intent, as the passkey parent does.
+func (p *assertionOwner) CredentialCompromise(c identity.Command) (kernel.CredentialCompromiseIntent, error) {
+	if !p.compromise || c != p.command {
+		return kernel.CredentialCompromiseIntent{}, identity.InvalidInputError{Field: "test_compromise"}
+	}
+	return p.compromiseIntent, nil
 }
 func (p *assertionOwner) ValidateFeatureCommand(c identity.Command, plan kernel.CommandPlan) error {
 	if c != p.command {
@@ -209,6 +218,7 @@ type assertionStore struct {
 	update                                   bool
 	removal                                  bool
 	compromise                               bool
+	compromiseIntent                         kernel.CredentialCompromiseIntent
 	removalTarget                            webauthnpg.RemovalRequest
 	generationOffset                         time.Duration
 	afterApply                               func(context.Context, kernel.Work, identity.Command) error
@@ -268,13 +278,26 @@ func (s *assertionStore) execute(ctx context.Context, p *assertionOwner, scope w
 		}
 	}
 	p.compromise = s.compromise
-	if s.compromise && p.finalization != nil {
-		op, lifecycle = compromiseOperation(), kernel.LifecyclePlan{EventType: "identity.passkey.mark_compromised", BeforeVersion: 7, AfterVersion: 8}
+	verdict := s.compromise && p.finalization != nil
+	subject, auditEvent := "passkey", op.OperationID
+	if verdict {
+		ref := s.compromiseIntent.Credential.Version
+		op, lifecycle = compromiseOperation(), kernel.LifecyclePlan{EventType: "passkey.compromised.v1", BeforeVersion: ref, AfterVersion: ref + 1}
+		subject, auditEvent = "credential", "identity.passkey.mark_compromised"
+		credential, err := kernel.CredentialCompromiseFields(s.compromiseIntent)
+		if err != nil {
+			return identity.CommandResult{}, err
+		}
+		fields = append(append([]identity.FeatureField(nil), fields...), credential...)
+		p.compromiseIntent = s.compromiseIntent
 	}
 	if s.discoverable && p.finalization == nil {
 		op.SubjectRequirement = identity.FeatureSubjectAnonymousFlow
 	}
 	b := identity.CommandBinding{CommandID: scope.CommandID, TenantID: scope.TenantID, UserID: scope.UserID, ActorID: scope.ActorID, ActorKind: authorization.SubjectUser, OperationID: op.OperationID, SchemaID: op.SchemaID, SchemaVersion: 1, PolicyID: "assertion-participation-test", PolicyVersion: 1, CorrelationID: scope.CorrelationID, RecordID: string(scope.CommandID)}
+	if verdict {
+		b.RecordID = string(s.compromiseIntent.Credential.ID)
+	}
 	b.AnonymousFlowID = scope.AnonymousFlowID
 	if s.preauth {
 		if p.finalization == nil {
@@ -334,15 +357,15 @@ func (s *assertionStore) execute(ctx context.Context, p *assertionOwner, scope w
 	if b.ActorKind == authorization.SubjectServiceAccount {
 		actorKind = audit.ActorService
 	}
-	seed, err := builder.Build(audit.RecordInput{OccurredAt: time.Now().UTC().Truncate(time.Microsecond), Action: op.OperationID, Outcome: audit.OutcomeSucceeded, Actor: audit.ActorInput{Kind: actorKind, ID: string(b.ActorID)}, Subject: audit.SubjectInput{Type: "passkey", ID: b.RecordID}, Context: audit.ContextInput{TenantID: string(b.TenantID), CorrelationID: b.CorrelationID}, Policy: audit.PolicyMetadata{PolicyID: b.PolicyID, Version: "1"}, Changes: audit.ChangeSetInput{Redacted: true}, Attributes: map[string]string{"command.id": string(b.CommandID), "aggregate.type": "passkey", "aggregate.id": b.RecordID, "aggregate.before_version": strconv.FormatUint(lifecycle.BeforeVersion, 10), "aggregate.after_version": strconv.FormatUint(lifecycle.AfterVersion, 10), "retention.class": "protected"}})
+	seed, err := builder.Build(audit.RecordInput{OccurredAt: time.Now().UTC().Truncate(time.Microsecond), Action: auditEvent, Outcome: audit.OutcomeSucceeded, Actor: audit.ActorInput{Kind: actorKind, ID: string(b.ActorID)}, Subject: audit.SubjectInput{Type: subject, ID: b.RecordID}, Context: audit.ContextInput{TenantID: string(b.TenantID), CorrelationID: b.CorrelationID}, Policy: audit.PolicyMetadata{PolicyID: b.PolicyID, Version: "1"}, Changes: audit.ChangeSetInput{Redacted: true}, Attributes: map[string]string{"command.id": string(b.CommandID), "aggregate.type": subject, "aggregate.id": b.RecordID, "aggregate.before_version": strconv.FormatUint(lifecycle.BeforeVersion, 10), "aggregate.after_version": strconv.FormatUint(lifecycle.AfterVersion, 10), "retention.class": "protected"}})
 	if err != nil {
 		return identity.CommandResult{}, err
 	}
-	digest, err := kernel.FeatureAuditBindingDigest(b, op, "passkey", seed)
+	digest, err := kernel.FeatureAuditBindingDigest(b, op, subject, seed)
 	if err != nil {
 		return identity.CommandResult{}, err
 	}
-	plan, err := coordinator.PrepareCommandPlan(b, c, kernel.CommandPlan{Contributors: r.Descriptors(), SubjectType: "passkey", Feature: &kernel.FeatureRegistration{Contributor: p.Descriptor(), Operation: op}, Lifecycle: &lifecycle, Audits: []kernel.AuditPlan{{EventType: op.OperationID, SchemaVersion: 1, Required: true, RequiredRecordCount: 1, MaxRecordBytes: 16384, MaxAggregateBytes: 16384, RetentionPolicyVersion: 1, RetentionClass: "protected", BindingDigest: digest}}})
+	plan, err := coordinator.PrepareCommandPlan(b, c, kernel.CommandPlan{Contributors: r.Descriptors(), SubjectType: subject, Feature: &kernel.FeatureRegistration{Contributor: p.Descriptor(), Operation: op}, Lifecycle: &lifecycle, Audits: []kernel.AuditPlan{{EventType: auditEvent, SchemaVersion: 1, Required: true, RequiredRecordCount: 1, MaxRecordBytes: 16384, MaxAggregateBytes: 16384, RetentionPolicyVersion: 1, RetentionClass: "protected", BindingDigest: digest}}})
 	if err != nil {
 		return identity.CommandResult{}, err
 	}

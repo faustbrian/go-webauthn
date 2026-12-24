@@ -566,12 +566,14 @@ func (AssertionFinalization) MarshalJSON() ([]byte, error) {
 	return nil, webauthn.Invalid{Field: "assertion_participant"}
 }
 
-const compromiseEvent = "identity.passkey.mark_compromised"
+// compromiseEvent is the v1 lifecycle event of the kernel
+// credential-compromise path that records a passkey clone verdict.
+const compromiseEvent = "passkey.compromised.v1"
 
-// compromiseAssertionOperation is the passkey signin command that records a
-// selected clone verdict instead of issuing a session.
+// compromiseAssertionOperation is the passkey credential-compromise command
+// that records a selected clone verdict instead of issuing a session.
 func compromiseAssertionOperation() identity.FeatureOperation {
-	return identity.FeatureOperation{Owner: "passkey", OperationID: "identity.passkey.signin-verify", SchemaID: "identity.passkey.signin-verify.compromise-v1", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired}
+	return identity.FeatureOperation{Owner: "passkey", OperationID: "identity.passkey.mark-compromised", SchemaID: "identity.passkey.mark-compromised.clone-verdict-v1", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired}
 }
 
 // compromise reports whether this finalization carries a clone verdict. Such

@@ -8,9 +8,12 @@
   the participant itself is unchanged.
 
 - Finalize a selected clone verdict only through the discoverable assertion
-  participant under the passkey `signin-verify.compromise-v1` command and
-  `identity.passkey.mark_compromised` lifecycle. The standalone and identified
-  assertion paths refuse it; malformed verdict transitions are rejected.
+  participant under the passkey `identity.passkey.mark-compromised`
+  credential-compromise command (`clone-verdict-v1` schema) and the
+  `passkey.compromised.v1` lifecycle, so the kernel disables the credential
+  reference and advances the user and credential epochs in the same Work. The
+  standalone and identified assertion paths refuse it; malformed verdict
+  transitions are rejected.
 
 - Add `SecurityKeyAdminRemoval`, a protocol participant for the exact
   administrative MFA reset parent (`identity.admin.mfa-reset`, a distinct

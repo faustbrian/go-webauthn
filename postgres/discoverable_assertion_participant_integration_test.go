@@ -108,6 +108,7 @@ func TestDiscoverableAssertionParticipationPostgres(t *testing.T) {
 func testDiscoverableAssertionParticipationPostgres(t *testing.T, profile participantProfile) {
 	registrationResponse, assertionResponse := profile.registration, profile.assertion
 	ctx, pool, config, native := nativeFixture(t)
+	installCredentialCompromiseHistory(t, ctx, pool)
 	if _, err := pool.Raw().Exec(ctx, `CREATE TABLE assertion_participation_metadata(command_id text PRIMARY KEY)`); err != nil {
 		t.Fatal(err)
 	}
@@ -631,6 +632,21 @@ func testDiscoverableAssertionParticipationPostgres(t *testing.T, profile partic
 			return c
 		}
 		var denied webauthn.Denied
+		// The verdict runs on the kernel credential-compromise path, which
+		// disables the passkey's credential reference and bumps the user and
+		// credential epochs in the same transaction.
+		if _, err := pool.Raw().Exec(ctx, `INSERT INTO identity.credential_references(tenant_id,user_id,credential_id,kind,owner,version,enabled) VALUES('tenant-a','user-a','passkey-ref',$1,'passkey',7,true)`, int(identity.CredentialPasskey)); err != nil {
+			t.Fatal(err)
+		}
+		epochs := func() (user, authority uint64, reference uint64, enabled bool) {
+			t.Helper()
+			if err := pool.Raw().QueryRow(ctx, `SELECT u.version::bigint,u.credential_version::bigint,c.version::bigint,c.enabled FROM identity.users u JOIN identity.credential_references c USING(tenant_id,user_id) WHERE u.tenant_id='tenant-a' AND u.user_id='user-a' AND c.credential_id='passkey-ref'`).Scan(&user, &authority, &reference, &enabled); err != nil {
+				t.Fatal(err)
+			}
+			return user, authority, reference, enabled
+		}
+		userVersion, authority, _, _ := epochs()
+		store.compromiseIntent = kernel.CredentialCompromiseIntent{Credential: identity.CredentialRef{ID: "passkey-ref", TenantID: "tenant-a", UserID: "user-a", Kind: identity.CredentialPasskey, Owner: "passkey", Version: 7}, ExpectedUserVersion: userVersion, ExpectedAuthorityVersion: authority}
 		// The stored counter was committed under a ceremony that may still
 		// be live, so an equal counter now is plain denial, not a verdict.
 		store.compromise = true
@@ -675,6 +691,9 @@ func testDiscoverableAssertionParticipationPostgres(t *testing.T, profile partic
 		if _, err := cloneService.VerifyDiscoverableAssertion(ctx, uncommitted); err == nil || errors.As(err, new(webauthn.CloneDetected)) || current().Compromised || counts()[2] != before[2] {
 			t.Fatal("uncommitted verdict was reported or retained", err)
 		}
+		if u, a, ref, enabled := epochs(); u != userVersion || a != authority || ref != 7 || !enabled {
+			t.Fatal("uncommitted verdict retained kernel effects", u, a, ref, enabled)
+		}
 		store.failCommit = false
 		r := regressed(t, cloneService)
 		before, c = counts(), current()
@@ -686,6 +705,13 @@ func testDiscoverableAssertionParticipationPostgres(t *testing.T, profile partic
 		got := stored()
 		if !got.Compromised || len(got.PublicKey) != 0 || got.Counter != c.Counter || got.Version != c.Version+1 || counts()[1] != before[1]+1 || counts()[2] != before[2]+1 {
 			t.Fatal("verdict did not commit exactly once", got.Version, counts(), before)
+		}
+		if u, a, ref, enabled := epochs(); u != userVersion+1 || a != authority+1 || ref != 8 || enabled {
+			t.Fatal("verdict did not record the kernel credential compromise", u, a, ref, enabled)
+		}
+		var event bool
+		if err := pool.Raw().QueryRow(ctx, `SELECT count(*)=1 AND bool_and(topic='passkey.compromised.v1') FROM public.outbox_messages WHERE metadata->>'identity.command_id'=$1`, string(r.Context.CommandID)).Scan(&event); err != nil || !event {
+			t.Fatal("verdict did not emit passkey.compromised.v1", err)
 		}
 		// Replay records nothing more; the compromised key never verifies.
 		before = counts()

@@ -385,6 +385,31 @@ func installPasskeySignupHistory(t *testing.T, ctx context.Context, pool *databa
 	}
 }
 
+// installCredentialCompromiseHistory adds the kernel's credential reference,
+// user credential epoch and credential-compromise history on top of the base
+// fixture schema, as an application that records passkey clone verdicts
+// installs it.
+func installCredentialCompromiseHistory(t *testing.T, ctx context.Context, pool *database.Pool) {
+	t.Helper()
+	base, err := (kernel.MigrationSource{}).Load(ctx)
+	if err != nil || len(base) == 0 {
+		t.Fatal("kernel base history", err)
+	}
+	installed := base[len(base)-1].Version()
+	compromise := kernel.CredentialCompromiseMigrationSource{Base: kernel.CredentialMigrationSource{Base: kernel.StatusMigrationSource{Base: kernel.MigrationSource{}, Version: installed + 1}, Version: installed + 2}, Version: installed + 3}
+	history, err := compromise.Load(ctx)
+	if err != nil {
+		t.Fatal("credential compromise history", err)
+	}
+	for _, step := range history {
+		if step.Version() > installed {
+			if _, err = pool.Raw().Exec(ctx, step.UpSQL()); err != nil {
+				t.Fatal("credential compromise migration", step.Name(), err)
+			}
+		}
+	}
+}
+
 func TestSignupRegistrationParticipationPostgres(t *testing.T) {
 	testSignupRegistrationParticipationPostgres(t, participantProfile{})
 }
