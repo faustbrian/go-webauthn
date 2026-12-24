@@ -218,7 +218,7 @@ func (s *UserAnonymizeContributor) stage(ctx context.Context, tx pgx.Tx, scope k
 		if err != nil || tag.RowsAffected() != 1 {
 			return zero, userAnonymizeFailure(ctx)
 		}
-		progress.erased += uint64(changed)
+		progress.erased += uint64(changed) // #nosec G115 -- eraseBatch bounds changed to 1..limit (at most 1024).
 	}
 	var remaining bool
 	if err := tx.QueryRow(ctx, userAnonymizeRemainingSQL, string(scope.TenantID), string(scope.UserID), s.tombstone).Scan(&remaining); err != nil {
@@ -429,6 +429,7 @@ const userAnonymizeEffectLive = `(e.ceremony<>'{}'::jsonb OR COALESCE(e.before_c
 
 // A credential is erased when applying the tombstone changes nothing but its
 // version.
+// #nosec G101 -- SQL predicate text over the credential record; it holds no credential.
 const userAnonymizeCredentialLive = `((c.record-'Version') IS DISTINCT FROM ((c.record||$4::jsonb)-'Version'))`
 
 const userAnonymizeRemainingSQL = `SELECT EXISTS(SELECT 1 FROM webauthn.ceremonies r WHERE r.tenant_id=$1 AND (r.user_id=$2 OR r.signup_user_id=$2))
@@ -436,6 +437,7 @@ const userAnonymizeRemainingSQL = `SELECT EXISTS(SELECT 1 FROM webauthn.ceremoni
  OR EXISTS(SELECT 1 FROM webauthn.credentials c WHERE c.tenant_id=$1 AND c.user_id=$2 AND ` + userAnonymizeCredentialLiveFor3 + `)`
 
 // The remaining query binds the tombstone as $3.
+// #nosec G101 -- SQL predicate text over the credential record; it holds no credential.
 const userAnonymizeCredentialLiveFor3 = `((c.record-'Version') IS DISTINCT FROM ((c.record||$3::jsonb)-'Version'))`
 
 const eraseUserAnonymizeCeremoniesSQL = `DELETE FROM webauthn.ceremonies WHERE ceremony_id IN (
