@@ -41,11 +41,11 @@ func TestUserAnonymizeContributorRejectsIncompleteConfig(t *testing.T) {
 	}
 	valid := webauthnpg.UserAnonymizeConfig{MaximumDuration: time.Second, ConsumerContract: kernel.StatusConsumerContract{Version: 1, Fingerprint: [32]byte{1}},
 		RetentionPolicyVersion: 1, CurrentKeyVersion: 5, RetainedKeys: map[uint32]identity.LifecycleAcknowledgementEvidenceKey{5: key}}
-	pool, err := database.New(context.Background(), database.Config{DSN: "postgres://127.0.0.1:1/unused?sslmode=disable", StartupPolicy: database.StartupLazy})
+	pool, err := database.Connect(context.Background(), database.Config{DSN: "postgres://127.0.0.1:1/unused?sslmode=disable", StartupPolicy: database.StartupLazy})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = pool.Close(context.Background()) })
+	t.Cleanup(func() { _ = pool.Shutdown(context.Background()) })
 	if _, err := webauthnpg.NewUserAnonymizeContributor(pool, valid); err != nil {
 		t.Fatal("refused a valid config", err)
 	}
