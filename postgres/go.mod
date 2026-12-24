@@ -8,8 +8,8 @@ require (
 	github.com/faustbrian/go-authorization/v3 v3.1.0
 	github.com/faustbrian/go-capability/postgres/identity v0.0.0-20261015105007-401a89a5f012
 	github.com/faustbrian/go-clock v1.2.1
-	github.com/faustbrian/go-identity v0.0.0-20261222154141-d7b976d1d5f9
-	github.com/faustbrian/go-identity/postgres v0.0.0-20261222155001-32236b3156fe
+	github.com/faustbrian/go-identity v0.0.0-20261224003117-c4f9417cb0d6
+	github.com/faustbrian/go-identity/postgres v0.0.0-20261224041148-7ed1c23b7ee2
 	github.com/faustbrian/go-migrations/v3 v3.2.2
 	github.com/faustbrian/go-postgres v1.1.1-0.20260912090843-61261695bcc7
 	github.com/faustbrian/go-transactional-outbox/postgres/identity v0.0.0-20261224015742-4e726763b80c
@@ -21,6 +21,7 @@ require (
 require (
 	github.com/faustbrian/go-authentication/v2 v2.1.0 // indirect
 	github.com/faustbrian/go-authentication/v3 v3.0.1-0.20261130081348-ffad6255d76c // indirect
+	github.com/faustbrian/go-authorization/v5 v5.1.0 // indirect
 	github.com/faustbrian/go-capability/v2 v2.1.0 // indirect
 	github.com/faustbrian/go-identifier/v3 v3.0.0 // indirect
 	github.com/faustbrian/go-migrations/v2 v2.0.0 // indirect
