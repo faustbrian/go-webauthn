@@ -7,7 +7,9 @@
   the kernel's pending admission and lawful-hold lock it turns each of the
   user's credentials into a keyless tombstone that keeps its RP, credential ID
   and user handle, deletes the user's ceremonies, and empties every JSON
-  snapshot of the user's effects, keeping their IDs as pseudonymous evidence.
+  snapshot of the user's effects, including anonymous discoverable and
+  passkey-first signup effects that name the user, keeping their IDs as
+  pseudonymous evidence.
   The final batch stores one signed `LifecycleAcknowledgementV1` (applied, or
   not-applicable when the user had no WebAuthn rows), which `Status` and the
   trusted same-primary `ReadUserAnonymizeWebAuthnCompletion` authenticate.

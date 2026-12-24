@@ -85,7 +85,7 @@ func (UserAnonymizeConfig) Format(s fmt.State, _ rune) {
 // uniqueness survive (goals/passkey-postgres.md); every ceremony of the user,
 // including unconsumed signup ceremonies, is deleted; and every effect that
 // names the user, including anonymous discoverable effects whose credential
-// snapshot does, keeps its command, purpose, fingerprint and ceremony IDs as
+// snapshot does and anonymous signup effects whose ceremony intent does, keeps its command, purpose, fingerprint and ceremony IDs as
 // pseudonymous evidence while each retained JSON snapshot becomes an empty
 // object (LIFECYCLE_CASCADES.md identity_anonymize row).
 type UserAnonymizeContributor struct {
@@ -416,9 +416,11 @@ func userAnonymizeFailure(ctx context.Context) error {
 	return webauthn.Unavailable{}
 }
 
-// userAnonymizeEffectSubject selects effects naming the user: identified ones,
-// and anonymous discoverable ones whose credential snapshot names the user.
-const userAnonymizeEffectSubject = `((e.user_id=$2) OR (e.user_id IS NULL AND e.after_credential->>'UserID'=$2))`
+// userAnonymizeEffectSubject selects effects naming the user: identified ones;
+// anonymous discoverable ones whose credential snapshot names the user; and
+// anonymous passkey-first signup ones whose ceremony intent names the
+// prospective user that signup later created.
+const userAnonymizeEffectSubject = `((e.user_id=$2) OR (e.user_id IS NULL AND (e.after_credential->>'UserID'=$2 OR e.ceremony->'Intent'->'Context'->>'UserID'=$2)))`
 
 // An effect is erased when every retained JSON snapshot is an empty object.
 const userAnonymizeEffectLive = `(e.ceremony<>'{}'::jsonb OR COALESCE(e.before_credential,'{}'::jsonb)<>'{}'::jsonb OR COALESCE(e.after_credential,'{}'::jsonb)<>'{}'::jsonb

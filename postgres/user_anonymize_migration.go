@@ -20,12 +20,13 @@ type UserAnonymizeMigrationSource struct {
 	CeremonySignupVersion   migrations.Version
 	EffectSubjectVersion    migrations.Version
 	EffectDiscoveredVersion migrations.Version
+	EffectSignupVersion     migrations.Version
 }
 
 // Load returns the ordered phases without I/O. The composition owns the
 // permanent version allocations.
 func (s UserAnonymizeMigrationSource) Load(ctx context.Context) ([]migrations.Migration, error) {
-	ordered := []migrations.Version{s.CheckpointVersion, s.CeremonySubjectVersion, s.CeremonySignupVersion, s.EffectSubjectVersion, s.EffectDiscoveredVersion}
+	ordered := []migrations.Version{s.CheckpointVersion, s.CeremonySubjectVersion, s.CeremonySignupVersion, s.EffectSubjectVersion, s.EffectDiscoveredVersion, s.EffectSignupVersion}
 	if ctx == nil || ordered[0] == 0 || ordered[len(ordered)-1] > migrations.Version(math.MaxInt64) {
 		return nil, webauthn.Invalid{Field: "user_anonymize_migrations"}
 	}
@@ -49,6 +50,7 @@ func (s UserAnonymizeMigrationSource) Load(ctx context.Context) ([]migrations.Mi
 		{s.CeremonySignupVersion, "webauthn_user_anonymize_ceremony_signup_index", migrations.TransactionModeNone, userAnonymizeCeremonySignupIndexSQL},
 		{s.EffectSubjectVersion, "webauthn_user_anonymize_effect_subject_index", migrations.TransactionModeNone, userAnonymizeEffectSubjectIndexSQL},
 		{s.EffectDiscoveredVersion, "webauthn_user_anonymize_effect_discovered_index", migrations.TransactionModeNone, userAnonymizeEffectDiscoveredIndexSQL},
+		{s.EffectSignupVersion, "webauthn_user_anonymize_effect_signup_index", migrations.TransactionModeNone, userAnonymizeEffectSignupIndexSQL},
 	} {
 		migration, err := migrations.NewMigration(phase.version, phase.name, phase.mode, phase.sql, "")
 		if err != nil {
@@ -113,3 +115,6 @@ const userAnonymizeEffectSubjectIndexSQL = `CREATE INDEX CONCURRENTLY webauthn_e
 
 const userAnonymizeEffectDiscoveredIndexSQL = `CREATE INDEX CONCURRENTLY webauthn_effects_discovered_subject_idx
  ON webauthn.effects(tenant_id,(after_credential->>'UserID'),command_id) WHERE user_id IS NULL`
+
+const userAnonymizeEffectSignupIndexSQL = `CREATE INDEX CONCURRENTLY webauthn_effects_signup_subject_idx
+ ON webauthn.effects(tenant_id,(ceremony->'Intent'->'Context'->>'UserID'),command_id) WHERE user_id IS NULL`

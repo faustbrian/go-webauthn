@@ -13,9 +13,9 @@ import (
 )
 
 func TestUserAnonymizeMigrationSourceRequiresOrderedPhases(t *testing.T) {
-	ok := webauthnpg.UserAnonymizeMigrationSource{CheckpointVersion: 1, CeremonySubjectVersion: 2, CeremonySignupVersion: 3, EffectSubjectVersion: 4, EffectDiscoveredVersion: 5}
+	ok := webauthnpg.UserAnonymizeMigrationSource{CheckpointVersion: 1, CeremonySubjectVersion: 2, CeremonySignupVersion: 3, EffectSubjectVersion: 4, EffectDiscoveredVersion: 5, EffectSignupVersion: 6}
 	history, err := ok.Load(context.Background())
-	if err != nil || len(history) != 5 || history[0].TransactionMode() != migrations.TransactionModeDefault {
+	if err != nil || len(history) != 6 || history[0].TransactionMode() != migrations.TransactionModeDefault {
 		t.Fatal("ordered phases", err, len(history))
 	}
 	for _, step := range history[1:] {
@@ -25,8 +25,8 @@ func TestUserAnonymizeMigrationSourceRequiresOrderedPhases(t *testing.T) {
 	}
 	for name, bad := range map[string]webauthnpg.UserAnonymizeMigrationSource{
 		"zero":      {},
-		"unordered": {CheckpointVersion: 1, CeremonySubjectVersion: 3, CeremonySignupVersion: 2, EffectSubjectVersion: 4, EffectDiscoveredVersion: 5},
-		"repeated":  {CheckpointVersion: 1, CeremonySubjectVersion: 1, CeremonySignupVersion: 2, EffectSubjectVersion: 3, EffectDiscoveredVersion: 4},
+		"unordered": {CheckpointVersion: 1, CeremonySubjectVersion: 3, CeremonySignupVersion: 2, EffectSubjectVersion: 4, EffectDiscoveredVersion: 5, EffectSignupVersion: 6},
+		"repeated":  {CheckpointVersion: 1, CeremonySubjectVersion: 1, CeremonySignupVersion: 2, EffectSubjectVersion: 3, EffectDiscoveredVersion: 4, EffectSignupVersion: 5},
 	} {
 		if _, err := bad.Load(context.Background()); err == nil {
 			t.Fatal("accepted invalid migration versions", name)

@@ -17,6 +17,7 @@ import (
 
 	identity "github.com/faustbrian/go-identity"
 	kernel "github.com/faustbrian/go-identity/postgres"
+	migrations "github.com/faustbrian/go-migrations/v3"
 	database "github.com/faustbrian/go-postgres"
 	webauthn "github.com/faustbrian/go-webauthn"
 	webauthnpg "github.com/faustbrian/go-webauthn/postgres"
@@ -128,6 +129,86 @@ func TestUserAnonymizeErasesWebAuthnStateAndAcknowledgesOnce(t *testing.T) {
 	}
 }
 
+// A passkey-first signup's anonymous options effect names the prospective
+// user only in its ceremony intent, and a discoverable assertion's anonymous
+// effect only in its credential snapshot; both are erased, through the real
+// signup participant and discoverable Store writers.
+func TestUserAnonymizeErasesSignupAndDiscoverableEffects(t *testing.T) {
+	ctx, pool, config, native := nativeFixture(t)
+	installPasskeySignupHistory(t, ctx, pool)
+	if _, err := pool.Raw().Exec(ctx, `CREATE TABLE participation_metadata(command_id text PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	installUserAnonymizeKernel(t, ctx, pool, true)
+	signup := &registrationStore{Store: native, pool: pool, config: config, signupFlow: "anonymize-signup-flow"}
+	key, _ := webauthn.NewChallengeDigestKey(bytes.Repeat([]byte{61}, 32))
+	rp := webauthn.Config{TenantID: "tenant-a", RelyingParty: webauthn.RelyingParty{ID: "example.com", Name: "Signup", Origins: []string{"https://login.example.com"}, Version: 1}, ChallengeKey: key, MaximumDuration: 10 * time.Second}
+	svc, err := webauthn.New(rp, webauthn.Dependencies{Store: signup})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := func() webauthn.CeremonyContext {
+		id, _ := identity.NewCommandID()
+		return webauthn.CeremonyContext{CommandID: id, TenantID: "tenant-a", UserID: "prospective-user", ActorID: "signup-service", CorrelationID: "anonymize-signup"}
+	}
+	handle, id := bytes.Repeat([]byte{62}, 32), bytes.Repeat([]byte{83}, 32)
+	options, err := svc.BeginRegistration(ctx, webauthn.BeginRegistrationRequest{Context: fresh(), UserHandle: handle, Origin: "https://login.example.com", ResidentKeyRequired: true})
+	if err != nil {
+		t.Fatal("signup options", err)
+	}
+	record, _ := options.Ceremony()
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish := webauthn.VerifyRegistrationRequest{Context: fresh(), CeremonyID: record.ID, Origin: "https://login.example.com", ExpectedVersion: 1,
+		Response: registrationResponse(t, private, id, optionChallenge(t, ctx, options.TransferJSON), 0x45, 0)}
+	if _, err := svc.VerifyRegistration(ctx, finish); err != nil {
+		t.Fatal("signup finalization", err)
+	}
+	discoverable, err := webauthn.NewDiscoverable(rp, webauthn.Dependencies{Store: native})
+	if err != nil {
+		t.Fatal(err)
+	}
+	anonymous := func() webauthn.CeremonyContext {
+		c, _ := identity.NewCommandID()
+		return webauthn.CeremonyContext{CommandID: c, TenantID: "tenant-a", AnonymousFlowID: "anonymize-preauth-flow", ActorID: "ingress-service", CorrelationID: "anonymize-discoverable"}
+	}
+	begin, err := discoverable.BeginDiscoverableAssertion(ctx, webauthn.BeginDiscoverableAssertionRequest{Context: anonymous(), Origin: "https://login.example.com"})
+	if err != nil {
+		t.Fatal("discoverable options", err)
+	}
+	ceremony, _ := begin.Ceremony()
+	if _, err := discoverable.VerifyDiscoverableAssertion(ctx, webauthn.VerifyDiscoverableAssertionRequest{Context: anonymous(), CeremonyID: ceremony.ID, Origin: "https://login.example.com", ExpectedVersion: 1,
+		Response: assertionResponse(t, private, id, handle, optionChallenge(t, ctx, begin.TransferJSON), 0x05, 1)}); err != nil {
+		t.Fatal("discoverable assertion", err)
+	}
+	var signupEffects, discoveredEffects int
+	if err := pool.Raw().QueryRow(ctx, `SELECT
+ (SELECT count(*) FROM webauthn.effects WHERE user_id IS NULL AND ceremony->'Intent'->'Context'->>'UserID'='prospective-user'),
+ (SELECT count(*) FROM webauthn.effects WHERE user_id IS NULL AND after_credential->>'UserID'='prospective-user')`).Scan(&signupEffects, &discoveredEffects); err != nil || signupEffects == 0 || discoveredEffects == 0 {
+		t.Fatal("real writers did not leave both anonymous effect kinds", signupEffects, discoveredEffects, err)
+	}
+	installUserAnonymizeConsumer(t, ctx, pool)
+	workerConfig := userAnonymizeConfig(t)
+	scope := userAnonymizeAdmission(t, ctx, pool, "prospective-user", finish.Context.CommandID, workerConfig)
+	exec(t, ctx, pool, `UPDATE identity.users SET legal_hold=false,legal_hold_version=legal_hold_version+1 WHERE tenant_id='tenant-a' AND user_id='prospective-user'`)
+	worker, err := webauthnpg.NewUserAnonymizeContributor(pool, workerConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := worker.Contribute(ctx, scope, 1024)
+	if err != nil || result.State != webauthnpg.UserAnonymizeApplied {
+		t.Fatal("signup and discoverable erasure", result.State, err)
+	}
+	var live int
+	// A discoverable options effect predates account selection and names no
+	// user, so only effects whose retained JSON names the user count.
+	if err := pool.Raw().QueryRow(ctx, `SELECT count(*) FROM webauthn.effects WHERE strpos(ceremony::text||COALESCE(before_credential::text,'')||COALESCE(after_credential::text,''),'prospective-user')>0`).Scan(&live); err != nil || live != 0 {
+		t.Fatal("anonymous effects kept the user's snapshots", live, err)
+	}
+}
+
 func exec(t *testing.T, ctx context.Context, pool *database.Pool, sql string) {
 	t.Helper()
 	if _, err := pool.Raw().Exec(ctx, sql); err != nil {
@@ -202,22 +283,30 @@ func openAnonymizeCeremony(t *testing.T, ctx context.Context, store webauthn.Sto
 }
 
 // installUserAnonymizeKernel adds the kernel status, privacy-export and
-// anonymization-cascade history on top of the base fixture schema.
-func installUserAnonymizeKernel(t *testing.T, ctx context.Context, pool *database.Pool) {
+// anonymization-cascade history on top of the base fixture schema. With
+// signup, it builds on the already installed passkey signup history instead.
+func installUserAnonymizeKernel(t *testing.T, ctx context.Context, pool *database.Pool, signup ...bool) {
 	t.Helper()
 	base, err := (kernel.MigrationSource{}).Load(ctx)
 	if err != nil || len(base) == 0 {
 		t.Fatal("kernel base history", err)
 	}
 	v := base[len(base)-1].Version()
-	privacy := kernel.PrivacyExportMigrationSource{Base: kernel.StatusMigrationSource{Base: kernel.MigrationSource{}, Version: v + 1}, Version: v + 2}
+	installed := v
+	var below migrations.Source = kernel.StatusMigrationSource{Base: kernel.MigrationSource{}, Version: v + 1}
+	if len(signup) == 1 && signup[0] {
+		below = kernel.PasskeyRegistrationMigrationSource{Base: kernel.PasswordSignupAcceptanceMigrationSource{Base: kernel.PasswordRegistrationMigrationSource{Base: kernel.CredentialMigrationSource{Base: below, Version: v + 2}, Version: v + 3}, Version: v + 4}, Version: v + 5}
+		v += 4
+		installed = v + 1
+	}
+	privacy := kernel.PrivacyExportMigrationSource{Base: below, Version: v + 2}
 	fence := kernel.UserAnonymizeFenceMigrationSource{Base: privacy, Version: v + 3, ValidationVersion: v + 4}
 	history, err := (kernel.UserAnonymizeCascadeMigrationSource{Base: fence, Version: v + 5}).Load(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, step := range history {
-		if step.Version() > v {
+		if step.Version() > installed {
 			if _, err := pool.Raw().Exec(ctx, step.UpSQL()); err != nil {
 				t.Fatal("anonymization kernel migration", step.Name(), err)
 			}
@@ -227,7 +316,7 @@ func installUserAnonymizeKernel(t *testing.T, ctx context.Context, pool *databas
 
 func installUserAnonymizeConsumer(t *testing.T, ctx context.Context, pool *database.Pool) {
 	t.Helper()
-	history, err := (webauthnpg.UserAnonymizeMigrationSource{CheckpointVersion: 600, CeremonySubjectVersion: 601, CeremonySignupVersion: 602, EffectSubjectVersion: 603, EffectDiscoveredVersion: 604}).Load(ctx)
+	history, err := (webauthnpg.UserAnonymizeMigrationSource{CheckpointVersion: 600, CeremonySubjectVersion: 601, CeremonySignupVersion: 602, EffectSubjectVersion: 603, EffectDiscoveredVersion: 604, EffectSignupVersion: 605}).Load(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
