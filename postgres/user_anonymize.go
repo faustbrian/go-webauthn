@@ -342,7 +342,8 @@ func (s *UserAnonymizeContributor) Status(ctx context.Context, scope kernel.User
 // identity owner must use the same primary, hold the original pending
 // admission lock and own the transaction's complete lifetime; this method
 // never begins, commits, rolls back or retains it.
-// ErrUserAnonymizeCheckpointAbsent proves neither absent nor erased data.
+// ErrUserAnonymizeCheckpointAbsent proves neither absent nor erased data; here
+// it is wrapped in kernel.ErrUserAnonymizeCompletionPending so callers retry.
 func (s *UserAnonymizeContributor) ReadUserAnonymizeWebAuthnCompletion(ctx context.Context, tx pgx.Tx, scope kernel.UserAnonymizeCascadeScope) (identity.LifecycleAcknowledgementV1, error) {
 	if s == nil || s.pool == nil || tx == nil || !validUserAnonymizeScope(ctx, scope) {
 		return identity.LifecycleAcknowledgementV1{}, webauthn.Invalid{Field: "user_anonymize_scope"}
@@ -352,7 +353,8 @@ func (s *UserAnonymizeContributor) ReadUserAnonymizeWebAuthnCompletion(ctx conte
 	if err := call.Err(); err != nil {
 		return identity.LifecycleAcknowledgementV1{}, err
 	}
-	return s.read(call, tx, scope)
+	ack, err := s.read(call, tx, scope)
+	return ack, userAnonymizeCompletionPending(err)
 }
 
 type userAnonymizeReader interface {
