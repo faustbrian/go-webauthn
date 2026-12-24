@@ -28,7 +28,7 @@ import (
 func TestUserAnonymizeErasesWebAuthnStateAndAcknowledgesOnce(t *testing.T) {
 	ctx, pool, _, store := nativeFixture(t)
 	installUserAnonymizeKernel(t, ctx, pool)
-	exec(t, ctx, pool, `INSERT INTO identity.users(tenant_id,user_id,status,version) VALUES('tenant-a','neighbor','active',1),('tenant-a','empty-user','active',1)`)
+	anonymizeExec(t, ctx, pool, `INSERT INTO identity.users(tenant_id,user_id,status,version) VALUES('tenant-a','neighbor','active',1),('tenant-a','empty-user','active',1)`)
 	original := registerAnonymizeTarget(t, ctx, store, "user-a", 1)
 	registerAnonymizeTarget(t, ctx, store, "neighbor", 2)
 	openAnonymizeCeremony(t, ctx, store, "user-a", 1)
@@ -49,7 +49,7 @@ func TestUserAnonymizeErasesWebAuthnStateAndAcknowledgesOnce(t *testing.T) {
 	if webauthnRows(t, ctx, pool, "user-a") != before {
 		t.Fatal("held anonymization erased state")
 	}
-	exec(t, ctx, pool, `UPDATE identity.users SET legal_hold=false,legal_hold_version=legal_hold_version+1 WHERE tenant_id='tenant-a' AND user_id='user-a'`)
+	anonymizeExec(t, ctx, pool, `UPDATE identity.users SET legal_hold=false,legal_hold_version=legal_hold_version+1 WHERE tenant_id='tenant-a' AND user_id='user-a'`)
 	// One row per call: a partial batch commits only progress.
 	var result webauthnpg.UserAnonymizeResult
 	calls := 0
@@ -122,7 +122,7 @@ func TestUserAnonymizeErasesWebAuthnStateAndAcknowledgesOnce(t *testing.T) {
 
 	// A user with no WebAuthn rows acknowledges not-applicable, never silence.
 	empty := userAnonymizeAdmission(t, ctx, pool, "empty-user", original, config)
-	exec(t, ctx, pool, `UPDATE identity.users SET legal_hold=false,legal_hold_version=legal_hold_version+1 WHERE tenant_id='tenant-a' AND user_id='empty-user'`)
+	anonymizeExec(t, ctx, pool, `UPDATE identity.users SET legal_hold=false,legal_hold_version=legal_hold_version+1 WHERE tenant_id='tenant-a' AND user_id='empty-user'`)
 	none, err := worker.Contribute(ctx, empty, 8)
 	if err != nil || none.State != webauthnpg.UserAnonymizeNotApplicable || none.Acknowledgement.Record().Status != identity.LifecycleAcknowledgementNotApplicable {
 		t.Fatal("absent state did not acknowledge not-applicable", none.State, err)
@@ -192,7 +192,7 @@ func TestUserAnonymizeErasesSignupAndDiscoverableEffects(t *testing.T) {
 	installUserAnonymizeConsumer(t, ctx, pool)
 	workerConfig := userAnonymizeConfig(t)
 	scope := userAnonymizeAdmission(t, ctx, pool, "prospective-user", finish.Context.CommandID, workerConfig)
-	exec(t, ctx, pool, `UPDATE identity.users SET legal_hold=false,legal_hold_version=legal_hold_version+1 WHERE tenant_id='tenant-a' AND user_id='prospective-user'`)
+	anonymizeExec(t, ctx, pool, `UPDATE identity.users SET legal_hold=false,legal_hold_version=legal_hold_version+1 WHERE tenant_id='tenant-a' AND user_id='prospective-user'`)
 	worker, err := webauthnpg.NewUserAnonymizeContributor(pool, workerConfig)
 	if err != nil {
 		t.Fatal(err)
@@ -209,7 +209,7 @@ func TestUserAnonymizeErasesSignupAndDiscoverableEffects(t *testing.T) {
 	}
 }
 
-func exec(t *testing.T, ctx context.Context, pool *database.Pool, sql string) {
+func anonymizeExec(t *testing.T, ctx context.Context, pool *database.Pool, sql string) {
 	t.Helper()
 	if _, err := pool.Raw().Exec(ctx, sql); err != nil {
 		t.Fatal(err)
