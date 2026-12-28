@@ -49,7 +49,11 @@ func (MigrationSource) Load(ctx context.Context) ([]migrations.Migration, error)
 	if e != nil {
 		return nil, webauthn.Unavailable{}
 	}
-	return []migrations.Migration{m, d, p, s, a, r, u}, nil
+	v, e := migrations.NewMigration(8, "webauthn_step_up_scope_validate", migrations.TransactionModeDefault, stepUpScopeValidateSQL, "")
+	if e != nil {
+		return nil, webauthn.Unavailable{}
+	}
+	return []migrations.Migration{m, d, p, s, a, r, u, v}, nil
 }
 
 // A step-up ceremony is bound to the digest of its session, purpose and
@@ -59,6 +63,11 @@ func (MigrationSource) Load(ctx context.Context) ([]migrations.Migration, error)
 const stepUpScopeSQL = `ALTER TABLE webauthn.ceremonies ADD COLUMN step_up_scope_digest bytea;
 ALTER TABLE webauthn.ceremonies ADD CONSTRAINT ceremonies_step_up_scope CHECK(
  step_up_scope_digest IS NULL OR (octet_length(step_up_scope_digest)=32 AND kind='get' AND user_id IS NOT NULL AND anonymous_flow_id IS NULL AND signup_flow_id IS NULL AND authorization_expires_at IS NULL)) NOT VALID;`
+
+// Validation is its own step: VALIDATE CONSTRAINT takes only a SHARE UPDATE
+// EXCLUSIVE lock, so ceremony traffic continues while existing rows are
+// checked.
+const stepUpScopeValidateSQL = `ALTER TABLE webauthn.ceremonies VALIDATE CONSTRAINT ceremonies_step_up_scope;`
 
 // The original effect's before/after remain the verifier's exact source state.
 // Add bounded target snapshots instead of overwriting that historical evidence
