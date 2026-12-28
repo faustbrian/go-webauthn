@@ -45,7 +45,7 @@ func (s *Store) RecoverSecurityKey(ctx context.Context, w kernel.RecoveryWork, o
 		return kernel.RecoveryUnknown, err
 	}
 	stage := securityKeyStage(0)
-	for _, candidate := range []securityKeyStage{securityKeyRegisterOptions, securityKeyRegisterVerify, securityKeyAssertOptions, securityKeyAssertVerify} {
+	for _, candidate := range []securityKeyStage{securityKeyRegisterOptions, securityKeyRegisterVerify, securityKeyAssertOptions, securityKeyAssertVerify, securityKeyStepUpOptions, securityKeyStepUpVerify} {
 		if f.Operation == securityKeyOperation(candidate) {
 			stage = candidate
 		}

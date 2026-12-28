@@ -101,7 +101,7 @@ func TestSecurityKeyParticipantRequiresExactMFAContinuation(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan := kernel.CommandPlan{Feature: &kernel.FeatureRegistration{Contributor: securityKeyDescriptor(), Operation: op}, MFACompletion: &kernel.MFACompletionPlan{ID: scope.ContinuationID, UserID: protocol.UserID, ScopeDigest: [32]byte{1}, PolicyVersion: 1, FactorVersion: 1, ContinuationVersion: 1}, Lifecycle: &kernel.LifecyclePlan{EventType: "session.created.v1"}}
-	if err = validateSecurityKey(command, plan, protocol, [32]byte{1}, securityKeyAssertVerify, scope); err != nil {
+	if err = validateSecurityKey(command, plan, protocol, [32]byte{1}, securityKeyAssertVerify, scope, SecurityKeyStepUpScope{}); err != nil {
 		t.Fatal(err)
 	}
 	for name, mutate := range map[string]func(*kernel.CommandPlan){
@@ -116,7 +116,7 @@ func TestSecurityKeyParticipantRequiresExactMFAContinuation(t *testing.T) {
 			feature, completion, lifecycle := *plan.Feature, *plan.MFACompletion, *plan.Lifecycle
 			changed.Feature, changed.MFACompletion, changed.Lifecycle = &feature, &completion, &lifecycle
 			mutate(&changed)
-			if validateSecurityKey(command, changed, protocol, [32]byte{1}, securityKeyAssertVerify, scope) == nil {
+			if validateSecurityKey(command, changed, protocol, [32]byte{1}, securityKeyAssertVerify, scope, SecurityKeyStepUpScope{}) == nil {
 				t.Fatal("foreign MFA parent accepted")
 			}
 		})

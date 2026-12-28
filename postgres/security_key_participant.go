@@ -30,6 +30,8 @@ const (
 	securityKeyRegisterVerify
 	securityKeyAssertOptions
 	securityKeyAssertVerify
+	securityKeyStepUpOptions
+	securityKeyStepUpVerify
 )
 
 // SecurityKeyCreation participates in exactly one selected MFA registration or
@@ -84,6 +86,10 @@ func (p *securityKeyParticipant) stage() securityKeyStage {
 		return securityKeyAssertOptions
 	case securityKeyAssertionVerifiedInput:
 		return securityKeyAssertVerify
+	case securityKeyStepUpOptionsInput:
+		return securityKeyStepUpOptions
+	case securityKeyStepUpVerifiedInput:
+		return securityKeyStepUpVerify
 	}
 	return 0
 }
@@ -96,6 +102,8 @@ func (p *securityKeyParticipant) continuationScope() SecurityKeyContinuationScop
 		return input.scope
 	case securityKeyAssertionVerifiedInput:
 		return input.scope
+	case securityKeyStepUpOptionsInput, securityKeyStepUpVerifiedInput:
+		return SecurityKeyContinuationScope{}
 	}
 	return SecurityKeyContinuationScope{}
 }
@@ -106,7 +114,9 @@ func (p *securityKeyParticipant) creation() (webauthn.CeremonyCreation, error) {
 		return input.creation, nil
 	case securityKeyAssertionOptionsInput:
 		return input.creation, nil
-	case securityKeyRegistrationVerifiedInput, securityKeyAssertionVerifiedInput:
+	case securityKeyStepUpOptionsInput:
+		return input.creation, nil
+	case securityKeyRegistrationVerifiedInput, securityKeyAssertionVerifiedInput, securityKeyStepUpVerifiedInput:
 		return webauthn.CeremonyCreation{}, webauthn.Invalid{Field: "security_key_creation"}
 	}
 	return webauthn.CeremonyCreation{}, webauthn.Invalid{Field: "security_key_creation"}
@@ -133,6 +143,10 @@ func securityKeyOperation(stage securityKeyStage) identity.FeatureOperation {
 		name = "security-key-assert-options"
 	case securityKeyAssertVerify:
 		name = "security-key-assert-verify"
+	case securityKeyStepUpOptions:
+		name = "security-key-step-up-options"
+	case securityKeyStepUpVerify:
+		name = "security-key-step-up-verify"
 	}
 	if name == "" {
 		return identity.FeatureOperation{}
@@ -158,6 +172,10 @@ func securityKeyLifecycle(stage securityKeyStage, l *kernel.LifecyclePlan) bool 
 		return l.EventType == "mfa.security-key.challenge-created.v1" && l.BeforeVersion == 0 && l.AfterVersion == 0
 	case securityKeyAssertVerify:
 		return l.EventType == "session.created.v1" && l.BeforeVersion == 0 && l.AfterVersion == 0
+	case securityKeyStepUpOptions:
+		return l.EventType == "mfa.security-key.step-up-challenge-created.v1" && l.BeforeVersion == 0 && l.AfterVersion == 0
+	case securityKeyStepUpVerify:
+		return l.EventType == "mfa.security-key.step-up-verified.v1" && l.BeforeVersion == 0 && l.AfterVersion == 0
 	}
 	return false
 }
@@ -228,7 +246,10 @@ func (s *Store) SecurityKeyAssertionFinalization(input webauthn.AssertionTransit
 	return &SecurityKeyFinalization{&securityKeyParticipant{p: &phase{store: s, assertion: &m, ceremony: m.Ceremony, securityKey: true}, input: securityKeyAssertionVerifiedInput{context: m.Context, scope: scope}, digest: digest}}, nil
 }
 
-func validateSecurityKey(c identity.Command, plan kernel.CommandPlan, protocol webauthn.CeremonyContext, digest [32]byte, stage securityKeyStage, scope SecurityKeyContinuationScope) error {
+func validateSecurityKey(c identity.Command, plan kernel.CommandPlan, protocol webauthn.CeremonyContext, digest [32]byte, stage securityKeyStage, scope SecurityKeyContinuationScope, stepUp SecurityKeyStepUpScope) error {
+	if stage == securityKeyStepUpOptions || stage == securityKeyStepUpVerify {
+		return validateSecurityKeyStepUp(c, plan, protocol, digest, stage, scope, stepUp)
+	}
 	op := securityKeyOperation(stage)
 	s, ok := c.Feature()
 	if !ok || op == (identity.FeatureOperation{}) || s.Operation != op || plan.Feature == nil || plan.Feature.Operation != op || plan.Feature.Contributor != securityKeyDescriptor() || !securityKeyLifecycle(stage, plan.Lifecycle) {
@@ -293,6 +314,11 @@ func (p *securityKeyParticipant) protocol() (webauthn.CeremonyContext, error) {
 		return input.context, nil
 	case securityKeyAssertionVerifiedInput:
 		return input.context, nil
+	case securityKeyStepUpOptionsInput:
+		i, err := input.creation.Intent()
+		return i.Context, err
+	case securityKeyStepUpVerifiedInput:
+		return input.context, nil
 	}
 	return webauthn.CeremonyContext{}, webauthn.Invalid{Field: "security_key_participant"}
 }
@@ -302,6 +328,9 @@ func (p *securityKeyParticipant) protocol() (webauthn.CeremonyContext, error) {
 func (p *securityKeyParticipant) Fields() ([]identity.FeatureField, error) {
 	if !p.usable() {
 		return nil, webauthn.Invalid{Field: "security_key_participant"}
+	}
+	if p.stage() == securityKeyStepUpOptions || p.stage() == securityKeyStepUpVerify {
+		return securityKeyStepUpFields(p.digest, p.stepUpScope())
 	}
 	if p.stage() == securityKeyAssertOptions || p.stage() == securityKeyAssertVerify {
 		return assertionFields(p.digest)
@@ -316,7 +345,7 @@ func (p *securityKeyParticipant) Validate(c identity.Command, plan kernel.Comman
 	if err != nil {
 		return err
 	}
-	return validateSecurityKey(c, plan, protocol, p.digest, p.stage(), p.continuationScope())
+	return validateSecurityKey(c, plan, protocol, p.digest, p.stage(), p.continuationScope(), p.stepUpScope())
 }
 
 // Generate creates original challenge custody once after acknowledged parent
@@ -394,7 +423,7 @@ func (p *securityKeyParticipant) bind(ctx context.Context, w kernel.Work, owner 
 // Apply stages the existing protocol SQL in the exact MFA parent's Work.
 // Every error must abort all protocol, factor, continuation and session effects.
 func (p *securityKeyParticipant) Apply(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, c identity.Command) error {
-	if !p.usable() || p.p.participantReleased || p.p.applied || (p.stage() == securityKeyRegisterOptions || p.stage() == securityKeyAssertOptions) && !p.p.participantGenerated {
+	if !p.usable() || p.p.participantReleased || p.p.applied || (p.stage() == securityKeyRegisterOptions || p.stage() == securityKeyAssertOptions || p.stage() == securityKeyStepUpOptions) && !p.p.participantGenerated {
 		return webauthn.Invalid{Field: "security_key_participant"}
 	}
 	if err := p.bind(ctx, w, owner, c, true); err != nil {
@@ -405,11 +434,11 @@ func (p *securityKeyParticipant) Apply(ctx context.Context, w kernel.Work, owner
 	}
 	var err error
 	switch p.stage() {
-	case securityKeyRegisterOptions, securityKeyAssertOptions:
+	case securityKeyRegisterOptions, securityKeyAssertOptions, securityKeyStepUpOptions:
 		err = p.p.applyCreation(ctx, w)
 	case securityKeyRegisterVerify:
 		err = p.p.applyRegistration(ctx, w)
-	case securityKeyAssertVerify:
+	case securityKeyAssertVerify, securityKeyStepUpVerify:
 		err = p.p.applyAssertion(ctx, w)
 	}
 	if err != nil {

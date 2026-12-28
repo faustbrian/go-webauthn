@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Add the security-key step-up stage: `SecurityKeyStepUpScope`,
+  `Store.SecurityKeyStepUpAssertionCreation`,
+  `Store.SecurityKeyStepUpAssertionFinalization` and
+  `Store.LoadSecurityKeyStepUpCredential`. It serves an authenticated
+  user's own identified assertion for one session, purpose and record,
+  under the `identity.mfa.security-key-step-up-options` and `-verify`
+  operations. The parent command carries a digest of that scope, so a
+  finalization under another scope is refused. The counter transition,
+  the `CounterRisk` handling and the clone refusal are identical to the
+  login security-key assertion. The login stage is unchanged.
+
 - `ReadUserAnonymizeWebAuthnCompletion` wraps an absent checkpoint in
   `kernel.ErrUserAnonymizeCompletionPending`, keeping
   `ErrUserAnonymizeCheckpointAbsent` in the chain, so the kernel owner
