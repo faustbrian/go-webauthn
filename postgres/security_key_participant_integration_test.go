@@ -166,6 +166,10 @@ func (s *securityKeyParentStore) execute(ctx context.Context, p *securityKeyOwne
 	if p.child != nil {
 		subjectType = "authentication_attempt"
 	}
+	if p.op.RecordRequirement == identity.FeatureRecordOmitted && p.op.SubjectRequirement == identity.FeatureSubjectUser {
+		// A record-free step-up challenge audits its user.
+		subjectType, aggregate = "user", string(b.UserID)
+	}
 	seed, err := builder.Build(audit.RecordInput{OccurredAt: time.Now().UTC().Truncate(time.Microsecond), Action: b.OperationID, Outcome: audit.OutcomeSucceeded, Actor: audit.ActorInput{Kind: actorKind, ID: string(b.ActorID)}, Subject: audit.SubjectInput{Type: subjectType, ID: aggregate}, Context: audit.ContextInput{TenantID: string(b.TenantID), CorrelationID: b.CorrelationID}, Policy: audit.PolicyMetadata{PolicyID: b.PolicyID, Version: "1"}, Changes: audit.ChangeSetInput{Redacted: true}, Attributes: map[string]string{"command.id": string(b.CommandID), "aggregate.type": subjectType, "aggregate.id": aggregate, "aggregate.before_version": strconv.FormatUint(p.life.BeforeVersion, 10), "aggregate.after_version": strconv.FormatUint(p.life.AfterVersion, 10), "retention.class": "protected"}})
 	if err != nil {
 		return identity.CommandResult{}, err
