@@ -31,6 +31,10 @@ type phase struct {
 	// An MFA parent is anonymous, but its original protocol ceremony identifies
 	// the verified target. It is not discoverable signin or subject resolution.
 	securityKey bool
+	// A step-up ceremony stores its scope digest at options and consumes
+	// only under that same digest. Every other ceremony keeps it NULL, so a
+	// login ceremony never finalizes as a step-up and the other way round.
+	stepUpScope []byte
 	// Composed registration aliases share reveal/generation state. The owning
 	// native invocation is serial, just like the generation-bound Work itself.
 	participantGenerated, participantReleased bool
@@ -187,7 +191,7 @@ func (p *phase) applyCreation(ctx context.Context, w kernel.Work) error {
 	if p.signupFlow != "" {
 		user, prospective = "", user
 	}
-	n, e := w.Exec(ctx, `INSERT INTO webauthn.ceremonies(ceremony_id,rp_id,tenant_id,user_id,kind,challenge_digest,expires_at,version,record,anonymous_flow_id,signup_user_id,signup_flow_id) VALUES($1,$2,$3,NULLIF($4,''),$5,$6,$7,1,$8::jsonb,NULLIF($9,''),NULLIF($10,''),NULLIF($11,'')) ON CONFLICT DO NOTHING`, r.ID, i.RPID, string(i.Context.TenantID), user, i.Kind, r.ChallengeDigest[:], r.ExpiresAt, string(wire), i.Context.AnonymousFlowID, prospective, p.signupFlow)
+	n, e := w.Exec(ctx, `INSERT INTO webauthn.ceremonies(ceremony_id,rp_id,tenant_id,user_id,kind,challenge_digest,expires_at,version,record,anonymous_flow_id,signup_user_id,signup_flow_id,step_up_scope_digest) VALUES($1,$2,$3,NULLIF($4,''),$5,$6,$7,1,$8::jsonb,NULLIF($9,''),NULLIF($10,''),NULLIF($11,''),$12) ON CONFLICT DO NOTHING`, r.ID, i.RPID, string(i.Context.TenantID), user, i.Kind, r.ChallengeDigest[:], r.ExpiresAt, string(wire), i.Context.AnonymousFlowID, prospective, p.signupFlow, p.stepUpScope)
 	if e != nil {
 		return e
 	}
@@ -254,7 +258,14 @@ func (p *phase) consume(ctx context.Context, w kernel.Work) error {
 	} else {
 		query += ` AND authorization_expires_at IS NULL`
 	}
-	n, e := w.Exec(ctx, query, string(p.binding.CommandID), r.ID, string(p.binding.TenantID), string(user), r.Intent.RPID, string(wire), flow)
+	args := []any{string(p.binding.CommandID), r.ID, string(p.binding.TenantID), string(user), r.Intent.RPID, string(wire), flow}
+	if p.stepUpScope != nil {
+		query += ` AND step_up_scope_digest=$8`
+		args = append(args, p.stepUpScope)
+	} else {
+		query += ` AND step_up_scope_digest IS NULL`
+	}
+	n, e := w.Exec(ctx, query, args...)
 	if e != nil {
 		return e
 	}

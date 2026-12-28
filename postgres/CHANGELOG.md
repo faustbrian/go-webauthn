@@ -8,8 +8,14 @@
   `Store.LoadSecurityKeyStepUpCredential`. It serves an authenticated
   user's own identified assertion for one session, purpose and record,
   under the `identity.mfa.security-key-step-up-options` and `-verify`
-  operations. The parent command carries a digest of that scope, so a
-  finalization under another scope is refused. The counter transition,
+  operations. Options stores a digest of that scope on the ceremony
+  (migration 7 adds the nullable `webauthn.ceremonies.step_up_scope_digest`
+  column). `LoadSecurityKeyStepUpCredential` takes the scope the parent
+  will finalize under and refuses with `Denied`, before any reservation,
+  a ceremony stored under another session, purpose or record or with no
+  digest. The ceremony consume also matches the digest, as a fail-closed
+  backstop for a race. Login ceremonies keep the column NULL and are never
+  consumed as a step-up. The counter transition,
   the `CounterRisk` handling and the clone refusal are identical to the
   login security-key assertion. Both step-up operations advance the
   selected factor's version by one: options records

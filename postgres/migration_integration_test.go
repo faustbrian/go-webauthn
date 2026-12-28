@@ -37,7 +37,7 @@ func TestDiscoverablePopulatedMigrationPostgres(t *testing.T) {
 		}
 	}
 	history, e = (webauthnpg.MigrationSource{}).Load(ctx)
-	if e != nil || len(history) != 6 {
+	if e != nil || len(history) != 7 {
 		t.Fatal("forward migration history", e)
 	}
 	if _, e = pool.Raw().Exec(ctx, history[0].UpSQL()); e != nil {

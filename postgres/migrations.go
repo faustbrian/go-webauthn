@@ -45,8 +45,18 @@ func (MigrationSource) Load(ctx context.Context) ([]migrations.Migration, error)
 	if e != nil {
 		return nil, webauthn.Unavailable{}
 	}
-	return []migrations.Migration{m, d, p, s, a, r}, nil
+	u, e := migrations.NewMigration(7, "webauthn_step_up_scope", migrations.TransactionModeDefault, stepUpScopeSQL, "")
+	if e != nil {
+		return nil, webauthn.Unavailable{}
+	}
+	return []migrations.Migration{m, d, p, s, a, r, u}, nil
 }
+
+// A step-up ceremony is bound to the digest of its session, purpose and
+// record scope. The column is additive and NULL for every existing row.
+const stepUpScopeSQL = `ALTER TABLE webauthn.ceremonies ADD COLUMN step_up_scope_digest bytea;
+ALTER TABLE webauthn.ceremonies ADD CONSTRAINT ceremonies_step_up_scope CHECK(
+ step_up_scope_digest IS NULL OR (octet_length(step_up_scope_digest)=32 AND kind='get' AND user_id IS NOT NULL AND anonymous_flow_id IS NULL AND signup_flow_id IS NULL AND authorization_expires_at IS NULL));`
 
 // The original effect's before/after remain the verifier's exact source state.
 // Add bounded target snapshots instead of overwriting that historical evidence

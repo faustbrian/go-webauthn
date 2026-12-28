@@ -109,7 +109,8 @@ func (s *Store) SecurityKeyStepUpAssertionCreation(input webauthn.CeremonyCreati
 	if err != nil {
 		return nil, err
 	}
-	return &SecurityKeyCreation{&securityKeyParticipant{p: &phase{store: s, securityKey: true}, input: securityKeyStepUpOptionsInput{creation: input, scope: scope}, digest: digest}}, nil
+	bound := securityKeyStepUpDigest(scope)
+	return &SecurityKeyCreation{&securityKeyParticipant{p: &phase{store: s, securityKey: true, stepUpScope: bound[:]}, input: securityKeyStepUpOptionsInput{creation: input, scope: scope}, digest: digest}}, nil
 }
 
 // SecurityKeyStepUpAssertionFinalization selects a genuine identified root
@@ -125,7 +126,8 @@ func (s *Store) SecurityKeyStepUpAssertionFinalization(input webauthn.AssertionT
 	if err != nil {
 		return nil, err
 	}
-	return &SecurityKeyFinalization{&securityKeyParticipant{p: &phase{store: s, assertion: &m, ceremony: m.Ceremony, securityKey: true}, input: securityKeyStepUpVerifiedInput{context: m.Context, scope: scope}, digest: digest}}, nil
+	bound := securityKeyStepUpDigest(scope)
+	return &SecurityKeyFinalization{&securityKeyParticipant{p: &phase{store: s, assertion: &m, ceremony: m.Ceremony, securityKey: true, stepUpScope: bound[:]}, input: securityKeyStepUpVerifiedInput{context: m.Context, scope: scope}, digest: digest}}, nil
 }
 
 func validateSecurityKeyStepUp(c identity.Command, plan kernel.CommandPlan, protocol webauthn.CeremonyContext, digest [32]byte, stage securityKeyStage, continuation SecurityKeyContinuationScope, scope SecurityKeyStepUpScope) error {
@@ -164,20 +166,48 @@ func validateSecurityKeyStepUp(c identity.Command, plan kernel.CommandPlan, prot
 	return nil
 }
 
-// LoadSecurityKeyStepUpCredential selects exact original step-up retry
-// state, then delegates current credential reads to the ordinary Store. A
-// step-up Store wrapper uses it only for its identified self assertion path.
-// No result grants factor, session or action authority.
-func (s *Store) LoadSecurityKeyStepUpCredential(ctx context.Context, q webauthn.Lookup, id []byte) (webauthn.Credential, error) {
-	if ctx == nil || !s.usable() || len(id) == 0 || len(id) > 1024 || !securityKeyStepUpContext(q.Context) {
+// LoadSecurityKeyStepUpCredential refuses a ceremony that options did not
+// store under scope, selects exact original step-up retry state, then
+// delegates current credential reads to the ordinary Store. A step-up Store
+// wrapper uses it only for its identified self assertion path, with the
+// scope it will finalize under. The scope refusal is definite and comes
+// before any reservation; the consume's digest match stays as the race
+// backstop. No result grants factor, session or action authority.
+func (s *Store) LoadSecurityKeyStepUpCredential(ctx context.Context, q webauthn.Lookup, id []byte, scope SecurityKeyStepUpScope) (webauthn.Credential, error) {
+	if ctx == nil || !s.usable() || len(id) == 0 || len(id) > 1024 || !securityKeyStepUpContext(q.Context) || !validSecurityKeyStepUpScope(scope) {
 		return webauthn.Credential{}, webauthn.Invalid{Field: "security_key_lookup"}
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.config().Coordinator.MaximumDuration)
 	defer cancel()
+	if err := s.checkSecurityKeyStepUpScope(ctx, q, scope); err != nil {
+		return webauthn.Credential{}, err
+	}
 	if c, found, err := s.loadSecurityKeyStepUpCredential(ctx, q, id); found || err != nil {
 		return c, err
 	}
 	return s.LoadCredential(ctx, q, id)
+}
+
+// A step-up ceremony row carries the digest options stored. Another scope,
+// or a row without a digest, is a definite refusal. An absent row is left
+// to the ordinary path, which refuses an unknown ceremony itself.
+func (s *Store) checkSecurityKeyStepUpScope(ctx context.Context, q webauthn.Lookup, scope SecurityKeyStepUpScope) error {
+	if q.CeremonyID == "" {
+		return webauthn.Denied{}
+	}
+	var stored []byte
+	err := s.pool.Raw().QueryRow(ctx, `SELECT step_up_scope_digest FROM webauthn.ceremonies WHERE ceremony_id=$1 AND tenant_id=$2 AND user_id=$3 AND rp_id=$4`, q.CeremonyID, string(q.Context.TenantID), string(q.Context.UserID), q.RPID).Scan(&stored)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return translate(err)
+	}
+	want := securityKeyStepUpDigest(scope)
+	if !bytes.Equal(stored, want[:]) {
+		return webauthn.Denied{}
+	}
+	return nil
 }
 
 // A retry needs its original pre-transition input; never rebase it on
