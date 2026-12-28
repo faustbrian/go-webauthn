@@ -11,7 +11,10 @@
   operations. The parent command carries a digest of that scope, so a
   finalization under another scope is refused. The counter transition,
   the `CounterRisk` handling and the clone refusal are identical to the
-  login security-key assertion. The login stage is unchanged.
+  login security-key assertion. Both step-up operations advance the
+  selected factor's version by one: options records
+  `mfa.security-key.step-up-challenge-created.v1` and verify records
+  `factor.verified.v1`. The login stage is unchanged.
 
 - `ReadUserAnonymizeWebAuthnCompletion` wraps an absent checkpoint in
   `kernel.ErrUserAnonymizeCompletionPending`, keeping

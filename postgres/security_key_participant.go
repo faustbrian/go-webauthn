@@ -173,9 +173,11 @@ func securityKeyLifecycle(stage securityKeyStage, l *kernel.LifecyclePlan) bool 
 	case securityKeyAssertVerify:
 		return l.EventType == "session.created.v1" && l.BeforeVersion == 0 && l.AfterVersion == 0
 	case securityKeyStepUpOptions:
-		return l.EventType == "mfa.security-key.step-up-challenge-created.v1" && l.BeforeVersion == 0 && l.AfterVersion == 0
+		// A step-up advances the selected factor's version, as the OTP and
+		// TOTP step-ups do, so concurrent ceremonies serialize on it.
+		return l.EventType == "mfa.security-key.step-up-challenge-created.v1" && l.BeforeVersion > 0 && l.BeforeVersion < math.MaxUint64 && l.AfterVersion == l.BeforeVersion+1
 	case securityKeyStepUpVerify:
-		return l.EventType == "mfa.security-key.step-up-verified.v1" && l.BeforeVersion == 0 && l.AfterVersion == 0
+		return l.EventType == "factor.verified.v1" && l.BeforeVersion > 0 && l.BeforeVersion < math.MaxUint64 && l.AfterVersion == l.BeforeVersion+1
 	}
 	return false
 }

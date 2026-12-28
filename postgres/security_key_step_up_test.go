@@ -93,7 +93,7 @@ func TestSecurityKeyStepUpParentRequiresExactScopeAndSelf(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan := func() kernel.CommandPlan {
-		return kernel.CommandPlan{Feature: &kernel.FeatureRegistration{Contributor: securityKeyDescriptor(), Operation: op}, Lifecycle: &kernel.LifecyclePlan{EventType: "mfa.security-key.step-up-verified.v1"}}
+		return kernel.CommandPlan{Feature: &kernel.FeatureRegistration{Contributor: securityKeyDescriptor(), Operation: op}, Lifecycle: &kernel.LifecyclePlan{EventType: "factor.verified.v1", BeforeVersion: 1, AfterVersion: 2}}
 	}
 	if err := validateSecurityKey(command(fields, nil), plan(), protocol, [32]byte{1}, securityKeyStepUpVerify, SecurityKeyContinuationScope{}, scope); err != nil {
 		t.Fatal("the exact step-up parent was refused", err)
