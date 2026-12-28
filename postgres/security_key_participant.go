@@ -156,6 +156,10 @@ func securityKeyOperation(stage securityKeyStage) identity.FeatureOperation {
 		op.RecordRequirement = identity.FeatureRecordOmitted
 		op.SubjectRequirement = identity.FeatureSubjectAnonymousFlow
 	}
+	if stage == securityKeyStepUpOptions {
+		// Issuing a step-up challenge moves no record; the user is its subject.
+		op.RecordRequirement = identity.FeatureRecordOmitted
+	}
 	return op
 }
 
@@ -173,10 +177,12 @@ func securityKeyLifecycle(stage securityKeyStage, l *kernel.LifecyclePlan) bool 
 	case securityKeyAssertVerify:
 		return l.EventType == "session.created.v1" && l.BeforeVersion == 0 && l.AfterVersion == 0
 	case securityKeyStepUpOptions:
-		// A step-up advances the selected factor's version, as the OTP and
-		// TOTP step-ups do, so concurrent ceremonies serialize on it.
-		return l.EventType == "mfa.security-key.step-up-challenge-created.v1" && l.BeforeVersion > 0 && l.BeforeVersion < math.MaxUint64 && l.AfterVersion == l.BeforeVersion+1
+		// Issuing a challenge moves no record, so no version is declared.
+		return l.EventType == "mfa.security-key.step-up-challenge-created.v1" && l.BeforeVersion == 0 && l.AfterVersion == 0
 	case securityKeyStepUpVerify:
+		// Verify advances the WebAuthn credential, the record whose version
+		// and counter really move in this Work; Validate binds the exact
+		// versions to the assertion.
 		return l.EventType == "factor.verified.v1" && l.BeforeVersion > 0 && l.BeforeVersion < math.MaxUint64 && l.AfterVersion == l.BeforeVersion+1
 	}
 	return false
@@ -347,7 +353,16 @@ func (p *securityKeyParticipant) Validate(c identity.Command, plan kernel.Comman
 	if err != nil {
 		return err
 	}
-	return validateSecurityKey(c, plan, protocol, p.digest, p.stage(), p.continuationScope(), p.stepUpScope())
+	if err := validateSecurityKey(c, plan, protocol, p.digest, p.stage(), p.continuationScope(), p.stepUpScope()); err != nil {
+		return err
+	}
+	if p.stage() == securityKeyStepUpVerify {
+		m := p.p.assertion
+		if m == nil || plan.Lifecycle.BeforeVersion != m.Before.Version || plan.Lifecycle.AfterVersion != m.After.Version {
+			return webauthn.Invalid{Field: "security_key_parent"}
+		}
+	}
+	return nil
 }
 
 // Generate creates original challenge custody once after acknowledged parent

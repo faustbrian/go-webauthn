@@ -18,10 +18,13 @@
   backstop for a race. Login ceremonies keep the column NULL and are never
   consumed as a step-up. The counter transition,
   the `CounterRisk` handling and the clone refusal are identical to the
-  login security-key assertion. Both step-up operations advance the
-  selected factor's version by one: options records
-  `mfa.security-key.step-up-challenge-created.v1` and verify records
-  `factor.verified.v1`. The login stage is unchanged.
+  login security-key assertion. The lifecycle describes the record that
+  really changes: options issues a challenge and moves no record, so the
+  operation is record-free and records
+  `mfa.security-key.step-up-challenge-created.v1` with no versions; verify
+  records `factor.verified.v1` with the WebAuthn credential's own version
+  move, which the stage binds to the assertion's before and after
+  credential versions. The login stage is unchanged.
 
 - `ReadUserAnonymizeWebAuthnCompletion` wraps an absent checkpoint in
   `kernel.ErrUserAnonymizeCompletionPending`, keeping

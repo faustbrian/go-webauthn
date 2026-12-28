@@ -122,6 +122,9 @@ type securityKeyParentStore struct {
 
 func (s *securityKeyParentStore) execute(ctx context.Context, p *securityKeyOwner, scope webauthn.CeremonyContext, fields []identity.FeatureField) (identity.CommandResult, error) {
 	b := identity.CommandBinding{CommandID: scope.CommandID, TenantID: scope.TenantID, UserID: scope.UserID, ActorID: scope.ActorID, ActorKind: authorization.SubjectUser, OperationID: p.op.OperationID, SchemaID: p.op.SchemaID, SchemaVersion: 1, PolicyID: "security-key-test", PolicyVersion: 1, CorrelationID: scope.CorrelationID, RecordID: string(scope.CommandID)}
+	if p.op.RecordRequirement == identity.FeatureRecordOmitted {
+		b.RecordID = ""
+	}
 	if p.op.SubjectRequirement == identity.FeatureSubjectAnonymousFlow {
 		b.UserID, b.RecordID, b.AnonymousFlowID, b.ActorKind = "", "", string(s.scope.PreAuthID), authorization.SubjectServiceAccount
 	}

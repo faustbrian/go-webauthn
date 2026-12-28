@@ -35,6 +35,9 @@ type stepUpParentStore struct {
 	// so the row reaches finalization.
 	owner   identity.UserID
 	relabel func(webauthn.Credential) webauthn.Credential
+	// lifeShift declares a verify lifecycle off the credential's real
+	// versions, so a row can show the stage binds them.
+	lifeShift uint64
 }
 
 func (s *stepUpParentStore) LoadCredential(ctx context.Context, q webauthn.Lookup, id []byte) (webauthn.Credential, error) {
@@ -65,7 +68,9 @@ func (s *stepUpParentStore) CreateCeremony(ctx context.Context, input webauthn.C
 	if err != nil {
 		return webauthn.CeremonyRecord{}, webauthn.Challenge{}, identity.CommitOutcomeInvalid, err
 	}
-	owner := &securityKeyOwner{creation: participant, op: securityKeyTestOperation("security-key-step-up-options", false), life: kernel.LifecyclePlan{EventType: "mfa.security-key.step-up-challenge-created.v1", BeforeVersion: 1, AfterVersion: 2}}
+	op := securityKeyTestOperation("security-key-step-up-options", false)
+	op.RecordRequirement = identity.FeatureRecordOmitted
+	owner := &securityKeyOwner{creation: participant, op: op, life: kernel.LifecyclePlan{EventType: "mfa.security-key.step-up-challenge-created.v1"}}
 	result, runErr := s.execute(ctx, owner, i.Context, fields)
 	s.lastError = runErr
 	r, ch, err := participant.Result(result)
@@ -87,7 +92,8 @@ func (s *stepUpParentStore) FinalizeAssertion(ctx context.Context, input webauth
 	if err != nil {
 		return webauthn.Credential{}, identity.CommitOutcomeInvalid, err
 	}
-	owner := &securityKeyOwner{finalization: participant, op: securityKeyTestOperation("security-key-step-up-verify", false), life: kernel.LifecyclePlan{EventType: "factor.verified.v1", BeforeVersion: 1, AfterVersion: 2}}
+	life := kernel.LifecyclePlan{EventType: "factor.verified.v1", BeforeVersion: m.Before.Version + s.lifeShift, AfterVersion: m.After.Version + s.lifeShift}
+	owner := &securityKeyOwner{finalization: participant, op: securityKeyTestOperation("security-key-step-up-verify", false), life: life}
 	s.lastStepUp = owner
 	result, runErr := s.execute(ctx, owner, m.Context, fields)
 	s.lastError = runErr
@@ -276,6 +282,30 @@ func TestSecurityKeyStepUpRefusesAnotherScopeAndUnverifiedUsersPostgres(t *testi
 		t.Fatal("the genuine holder lost the open ceremony after refusals", err)
 	} else if _, ok := verified.Credential(); !ok {
 		t.Fatal("the genuine step-up returned no credential")
+	}
+}
+
+// TestSecurityKeyStepUpBindsTheCredentialVersionsPostgres refuses, with
+// nothing consumed, a verify whose declared lifecycle is not the credential's
+// real version move, then commits the same assertion under the real one.
+func TestSecurityKeyStepUpBindsTheCredentialVersionsPostgres(t *testing.T) {
+	f := newStepUpFixture(t)
+	ceremonyID, challenge := f.begin(t)
+	f.parent.lifeShift = 1
+	verified, _, err := f.verify(t, ceremonyID, assertionResponse(t, f.signer, f.id, f.handle, challenge, 0x05, 2), 1)
+	if _, ok := verified.Credential(); ok || err == nil {
+		t.Fatal("a verify declaring another credential version was admitted", err)
+	}
+	if version, effects, consumed := f.read(ceremonyID); version != 1 || effects != 0 || consumed != 0 {
+		t.Fatal("a refused lifecycle left committed effects", version, effects, consumed)
+	}
+	f.parent.lifeShift = 0
+	verified, _, err = f.verify(t, ceremonyID, assertionResponse(t, f.signer, f.id, f.handle, challenge, 0x05, 2), 1)
+	if _, ok := verified.Credential(); err != nil || !ok {
+		t.Fatal("the real credential version move was refused", err)
+	}
+	if version, effects, consumed := f.read(ceremonyID); version != 2 || effects != 1 || consumed != 1 {
+		t.Fatal("the step-up did not move the credential once", version, effects, consumed)
 	}
 }
 
