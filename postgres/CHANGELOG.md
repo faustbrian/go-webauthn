@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add `Store.SecurityKeySelfDisable`: the same self-removal participant in
+  the exact identity.mfa.disable security-key parent (schema
+  `mfa-security-key-disable`, lifecycle factor.removed.v1, actor the user).
+  A disable participant refuses the factor-management parent and the
+  reverse.
+
 - Add `Store.SecurityKeySelfRemoval` and `SecurityKeySelfRemovalRequest`:
   the account holder's own security-key removal, the same protocol
   participant as `SecurityKeyAdminRemoval` (terminal successor without a

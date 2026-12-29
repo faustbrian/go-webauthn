@@ -40,8 +40,9 @@ func (SecurityKeyAdminRemovalRequest) Format(s fmt.State, _ rune) {
 type SecurityKeyAdminRemoval struct{ state *securityKeyAdminRemovalState }
 type securityKeyAdminRemovalState struct {
 	// self selects the account holder's own removal under factor management
-	// instead of an administrative reset.
-	self          bool
+	// instead of an administrative reset; disable, with self, selects the
+	// account holder's own MFA disable parent instead.
+	self, disable bool
 	store         *Store
 	request       SecurityKeyAdminRemovalRequest
 	command       identity.Command
@@ -68,6 +69,12 @@ func securityKeyAdminResetOperation() identity.FeatureOperation {
 	return identity.FeatureOperation{Owner: "identity/mfa", OperationID: "identity.admin.mfa-reset", SchemaID: "mfa-admin-reset", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired}
 }
 
+// securityKeySelfDisableOperation is the account holder's own MFA disable
+// over a confirmed security key.
+func securityKeySelfDisableOperation() identity.FeatureOperation {
+	return identity.FeatureOperation{Owner: "identity/mfa", OperationID: "identity.mfa.disable", SchemaID: "mfa-security-key-disable", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired}
+}
+
 // securityKeySelfRemovalOperation is the account holder's own security-key
 // removal under factor management.
 func securityKeySelfRemovalOperation() identity.FeatureOperation {
@@ -78,6 +85,9 @@ func securityKeySelfRemovalOperation() identity.FeatureOperation {
 // actor rule of a removal: an administrator who is not the target, or the
 // target itself.
 func (s *securityKeyAdminRemovalState) parent() (identity.FeatureOperation, string) {
+	if s.self && s.disable {
+		return securityKeySelfDisableOperation(), "factor.removed.v1"
+	}
 	if s.self {
 		return securityKeySelfRemovalOperation(), "factor.removed.v1"
 	}
@@ -320,20 +330,33 @@ func (SecurityKeySelfRemovalRequest) MarshalText() ([]byte, error) {
 // serial-use participant as SecurityKeyAdminRemoval, with the same terminal
 // successor and protocol effect, in the exact identity.mfa.factor-update
 // security-key removal parent whose actor is the user and whose
-// factor-authority lifecycle is factor.removed.v1. Every returned error must
-// abort the parent's complete Work. Copies share invocation state.
+// factor-authority lifecycle is factor.removed.v1; SecurityKeySelfDisable
+// selects the identity.mfa.disable security-key parent instead. Every
+// returned error must abort the parent's complete Work. Copies share
+// invocation state.
 type SecurityKeySelfRemoval struct{ removal SecurityKeyAdminRemoval }
 
 // SecurityKeySelfRemoval admits one bounded immutable request without IO. The
 // actor must be the target user; there is no anonymous flow.
 func (s *Store) SecurityKeySelfRemoval(input SecurityKeySelfRemovalRequest) (*SecurityKeySelfRemoval, error) {
+	return s.securityKeySelfRemoval(input, false)
+}
+
+// SecurityKeySelfDisable is SecurityKeySelfRemoval in the exact
+// identity.mfa.disable security-key parent instead of factor management,
+// with the same actor rule, lifecycle, terminal successor and effect.
+func (s *Store) SecurityKeySelfDisable(input SecurityKeySelfRemovalRequest) (*SecurityKeySelfRemoval, error) {
+	return s.securityKeySelfRemoval(input, true)
+}
+
+func (s *Store) securityKeySelfRemoval(input SecurityKeySelfRemovalRequest, disable bool) (*SecurityKeySelfRemoval, error) {
 	c := input.Context
 	if _, err := identity.ParseCommandID(string(c.CommandID)); !s.usable() || err != nil || c.TenantID == "" || c.UserID == "" || string(c.ActorID) != string(c.UserID) || c.AnonymousFlowID != "" || c.CorrelationID == "" ||
 		input.RPID == "" || len(input.RPID) > 253 || strings.TrimSpace(input.RPID) != input.RPID || len(input.CredentialID) == 0 || len(input.CredentialID) > 1024 {
 		return nil, webauthn.Invalid{Field: "security_key_self_removal"}
 	}
 	request := SecurityKeyAdminRemovalRequest{Context: c, RPID: input.RPID, CredentialID: bytes.Clone(input.CredentialID)}
-	return &SecurityKeySelfRemoval{removal: SecurityKeyAdminRemoval{state: &securityKeyAdminRemovalState{self: true, store: s, request: request}}}, nil
+	return &SecurityKeySelfRemoval{removal: SecurityKeyAdminRemoval{state: &securityKeyAdminRemovalState{self: true, disable: disable, store: s, request: request}}}, nil
 }
 
 // Validate checks the exact self-removal parent without IO.

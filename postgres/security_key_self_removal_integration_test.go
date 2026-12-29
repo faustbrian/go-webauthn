@@ -26,6 +26,7 @@ import (
 // owner must.
 type securityKeySelfRemovalOwner struct {
 	removal   *webauthnpg.SecurityKeySelfRemoval
+	op        identity.FeatureOperation
 	command   identity.Command
 	denyCheck bool
 	applied   int
@@ -35,8 +36,8 @@ type securityKeySelfRemovalOwner struct {
 func (*securityKeySelfRemovalOwner) Descriptor() kernel.ContributorDescriptor {
 	return kernel.ContributorDescriptor{Owner: "identity/mfa/postgres", ContractID: "identity.mfa", Version: 1}
 }
-func (*securityKeySelfRemovalOwner) FeatureOperations() []identity.FeatureOperation {
-	return []identity.FeatureOperation{securityKeySelfRemovalTestOperation()}
+func (p *securityKeySelfRemovalOwner) FeatureOperations() []identity.FeatureOperation {
+	return []identity.FeatureOperation{p.op}
 }
 func (p *securityKeySelfRemovalOwner) ValidateFeatureCommand(c identity.Command, plan kernel.CommandPlan) error {
 	if c != p.command {
@@ -57,7 +58,7 @@ func (p *securityKeySelfRemovalOwner) ApplyFeature(ctx context.Context, w kernel
 	if _, err := w.Exec(ctx, `UPDATE identity_mfa.factor_authorities SET version=version+1 WHERE tenant_id=$1 AND user_id=$2 AND version=1`, string(b.TenantID), string(b.UserID)); err != nil {
 		return identity.FeatureReceipt{}, err
 	}
-	return identity.FeatureReceipt{Operation: securityKeySelfRemovalTestOperation(), BeforeVersion: 1, AfterVersion: 2}, nil
+	return identity.FeatureReceipt{Operation: p.op, BeforeVersion: 1, AfterVersion: 2}, nil
 }
 func (p *securityKeySelfRemovalOwner) CheckFeatureCommit(ctx context.Context, w kernel.Work, c identity.Command) error {
 	if err := p.removal.Check(ctx, w, p, c); err != nil {
@@ -76,6 +77,10 @@ func securityKeySelfRemovalTestOperation() identity.FeatureOperation {
 	return identity.FeatureOperation{Owner: "identity/mfa", OperationID: "identity.mfa.factor-update", SchemaID: "mfa-security-key-remove", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired}
 }
 
+func securityKeySelfDisableTestOperation() identity.FeatureOperation {
+	return identity.FeatureOperation{Owner: "identity/mfa", OperationID: "identity.mfa.disable", SchemaID: "mfa-security-key-disable", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired}
+}
+
 type securityKeySelfRemovalRun struct {
 	owner  *securityKeySelfRemovalOwner
 	plan   kernel.CommandPlan
@@ -87,24 +92,36 @@ type securityKeySelfRemovalRun struct {
 
 func runSecurityKeySelfRemoval(t *testing.T, f *securityKeyAssertionFixture, tenant identity.TenantID, user identity.UserID, credential []byte, denyCheck bool) *securityKeySelfRemovalRun {
 	t.Helper()
+	return runSecurityKeySelfRemovalFor(t, f, tenant, user, credential, denyCheck, false)
+}
+
+// runSecurityKeySelfRemovalFor runs the factor-management parent, or with
+// disable the MFA disable parent.
+func runSecurityKeySelfRemovalFor(t *testing.T, f *securityKeyAssertionFixture, tenant identity.TenantID, user identity.UserID, credential []byte, denyCheck, disable bool) *securityKeySelfRemovalRun {
+	t.Helper()
 	installFactorResetHistory(t, f)
 	id, err := identity.NewCommandID()
 	if err != nil {
 		t.Fatal(err)
 	}
 	scope := webauthn.CeremonyContext{CommandID: id, TenantID: tenant, UserID: user, ActorID: identity.ActorID(user), CorrelationID: "security-key-self-removal"}
-	removal, err := f.parent.Store.SecurityKeySelfRemoval(webauthnpg.SecurityKeySelfRemovalRequest{Context: scope, RPID: "example.com", CredentialID: credential})
+	request := webauthnpg.SecurityKeySelfRemovalRequest{Context: scope, RPID: "example.com", CredentialID: credential}
+	removal, err := f.parent.Store.SecurityKeySelfRemoval(request)
+	op := securityKeySelfRemovalTestOperation()
+	if disable {
+		removal, err = f.parent.Store.SecurityKeySelfDisable(request)
+		op = securityKeySelfDisableTestOperation()
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	op := securityKeySelfRemovalTestOperation()
 	b := identity.CommandBinding{CommandID: id, TenantID: tenant, UserID: user, ActorID: identity.ActorID(user), ActorKind: authorization.SubjectUser, OperationID: op.OperationID, SchemaID: op.SchemaID, SchemaVersion: 1,
 		PolicyID: "security-key-self-removal", PolicyVersion: 1, CorrelationID: scope.CorrelationID, RecordID: string(user)}
 	command, err := identity.NewFeatureCommand(identity.FeatureCommandSpec{Binding: b, Operation: op, Fields: []identity.FeatureField{{Name: "factor.action", Value: identity.FeatureValue{Kind: identity.FeatureText, Text: "remove"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := &securityKeySelfRemovalRun{owner: &securityKeySelfRemovalOwner{removal: removal, command: command, denyCheck: denyCheck}, b: b}
+	run := &securityKeySelfRemovalRun{owner: &securityKeySelfRemovalOwner{removal: removal, op: op, command: command, denyCheck: denyCheck}, b: b}
 	directory, err := kernel.NewRepository(f.pool, kernel.Config{MaximumDuration: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
@@ -257,6 +274,51 @@ func TestSecurityKeySelfRemovalPostgres(t *testing.T) {
 			plan := kernel.CommandPlan{Feature: &kernel.FeatureRegistration{Contributor: descriptor, Operation: admin}, Lifecycle: &kernel.LifecyclePlan{EventType: event, BeforeVersion: 1, AfterVersion: 2}}
 			if removal.Validate(command, plan) == nil {
 				t.Fatal("self removal accepted the administrative reset parent", event)
+			}
+		}
+	})
+
+	t.Run("disable-parent", func(t *testing.T) {
+		f := newSecurityKeyAssertionFixture(t)
+		run := runSecurityKeySelfRemovalFor(t, f, "tenant-a", "user-a", f.id, false, true)
+		if run.err != nil || run.result.Outcome != identity.CommitOutcomeCommitted || run.owner.applied != 1 {
+			t.Fatal("self disable did not commit", run.result.Outcome, run.err)
+		}
+		var version, effects int
+		var keyed bool
+		if err := f.pool.Raw().QueryRow(f.ctx, `SELECT version::integer,COALESCE(record->>'PublicKey','')<>'',(SELECT count(*) FROM webauthn.effects WHERE purpose='identity.mfa.disable' AND record_id='user-a') FROM webauthn.credentials WHERE credential_id=$1`, f.id).Scan(&version, &keyed, &effects); err != nil {
+			t.Fatal(err)
+		}
+		if version != 2 || keyed || effects != 1 {
+			t.Fatal("self disable did not erase the key under one disable effect", version, keyed, effects)
+		}
+	})
+
+	t.Run("parents-are-not-interchangeable", func(t *testing.T) {
+		f := newSecurityKeyAssertionFixture(t)
+		descriptor := kernel.ContributorDescriptor{Owner: "identity/mfa/postgres", ContractID: "identity.mfa", Version: 1}
+		for _, c := range []struct {
+			disable bool
+			op      identity.FeatureOperation
+		}{{false, securityKeySelfDisableTestOperation()}, {true, securityKeySelfRemovalTestOperation()}} {
+			id, _ := identity.NewCommandID()
+			request := webauthnpg.SecurityKeySelfRemovalRequest{Context: webauthn.CeremonyContext{CommandID: id, TenantID: "tenant-a", UserID: "user-a", ActorID: "user-a", CorrelationID: "self"}, RPID: "example.com", CredentialID: f.id}
+			removal, err := f.parent.Store.SecurityKeySelfRemoval(request)
+			if c.disable {
+				removal, err = f.parent.Store.SecurityKeySelfDisable(request)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := identity.CommandBinding{CommandID: id, TenantID: "tenant-a", UserID: "user-a", ActorID: "user-a", ActorKind: authorization.SubjectUser, OperationID: c.op.OperationID, SchemaID: c.op.SchemaID, SchemaVersion: 1,
+				PolicyID: "security-key-self-removal", PolicyVersion: 1, CorrelationID: "self", RecordID: "user-a"}
+			command, err := identity.NewFeatureCommand(identity.FeatureCommandSpec{Binding: b, Operation: c.op})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan := kernel.CommandPlan{Feature: &kernel.FeatureRegistration{Contributor: descriptor, Operation: c.op}, Lifecycle: &kernel.LifecyclePlan{EventType: "factor.removed.v1", BeforeVersion: 1, AfterVersion: 2}}
+			if removal.Validate(command, plan) == nil {
+				t.Fatal("a self-removal participant accepted the other parent", c.disable)
 			}
 		}
 	})
