@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Add `Store.SecurityKeySelfRemoval` and `SecurityKeySelfRemovalRequest`:
+  the account holder's own security-key removal, the same protocol
+  participant as `SecurityKeyAdminRemoval` (terminal successor without a
+  public key, one effect, a repeat denies). Its parent must be the
+  `identity.mfa.factor-update` security-key removal operation whose actor
+  is the user, with the factor-authority lifecycle `factor.removed.v1`.
+  `SecurityKeyAdminRemoval` is unchanged.
+
 - Add the security-key step-up stage: `SecurityKeyStepUpScope`,
   `Store.SecurityKeyStepUpAssertionCreation`,
   `Store.SecurityKeyStepUpAssertionFinalization` and

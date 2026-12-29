@@ -39,6 +39,9 @@ func (SecurityKeyAdminRemovalRequest) Format(s fmt.State, _ rune) {
 // must abort the parent's complete Work. Copies share invocation state.
 type SecurityKeyAdminRemoval struct{ state *securityKeyAdminRemovalState }
 type securityKeyAdminRemovalState struct {
+	// self selects the account holder's own removal under factor management
+	// instead of an administrative reset.
+	self          bool
 	store         *Store
 	request       SecurityKeyAdminRemovalRequest
 	command       identity.Command
@@ -65,6 +68,29 @@ func securityKeyAdminResetOperation() identity.FeatureOperation {
 	return identity.FeatureOperation{Owner: "identity/mfa", OperationID: "identity.admin.mfa-reset", SchemaID: "mfa-admin-reset", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired}
 }
 
+// securityKeySelfRemovalOperation is the account holder's own security-key
+// removal under factor management.
+func securityKeySelfRemovalOperation() identity.FeatureOperation {
+	return identity.FeatureOperation{Owner: "identity/mfa", OperationID: "identity.mfa.factor-update", SchemaID: "mfa-security-key-remove", SchemaVersion: 1, RecordRequirement: identity.FeatureRecordRequired}
+}
+
+// parent is the exact parent operation, factor-authority lifecycle event and
+// actor rule of a removal: an administrator who is not the target, or the
+// target itself.
+func (s *securityKeyAdminRemovalState) parent() (identity.FeatureOperation, string) {
+	if s.self {
+		return securityKeySelfRemovalOperation(), "factor.removed.v1"
+	}
+	return securityKeyAdminResetOperation(), "factor.reset.v1"
+}
+
+func (s *securityKeyAdminRemovalState) actor(b identity.CommandBinding) bool {
+	if s.self {
+		return string(b.ActorID) == string(b.UserID)
+	}
+	return string(b.ActorID) != string(b.UserID)
+}
+
 // Validate checks the exact administrative reset operation, MFA contributor,
 // factor-reset lifecycle and administrator/target binding without IO.
 func (p *SecurityKeyAdminRemoval) Validate(c identity.Command, plan kernel.CommandPlan) error {
@@ -73,13 +99,14 @@ func (p *SecurityKeyAdminRemoval) Validate(c identity.Command, plan kernel.Comma
 	}
 	s, ok := c.Feature()
 	l := plan.Lifecycle
-	if !ok || s.Operation != securityKeyAdminResetOperation() || plan.Feature == nil || plan.Feature.Operation != s.Operation || plan.Feature.Contributor != securityKeyDescriptor() ||
-		l == nil || l.EventType != "factor.reset.v1" || l.EventIndex != 0 || l.BeforeVersion == 0 || l.BeforeVersion == math.MaxUint64 || l.AfterVersion != l.BeforeVersion+1 {
+	operation, event := p.state.parent()
+	if !ok || s.Operation != operation || plan.Feature == nil || plan.Feature.Operation != s.Operation || plan.Feature.Contributor != securityKeyDescriptor() ||
+		l == nil || l.EventType != event || l.EventIndex != 0 || l.BeforeVersion == 0 || l.BeforeVersion == math.MaxUint64 || l.AfterVersion != l.BeforeVersion+1 {
 		return webauthn.Invalid{Field: "security_key_admin_removal_parent"}
 	}
 	b, scope := s.Binding, p.state.request.Context
 	if b.CommandID != scope.CommandID || b.TenantID != scope.TenantID || b.UserID != scope.UserID || b.ActorID != scope.ActorID || b.ActorKind != authorization.SubjectUser ||
-		string(b.ActorID) == string(b.UserID) || b.AnonymousFlowID != "" || b.RecordID != string(b.UserID) || b.CorrelationID != scope.CorrelationID {
+		!p.state.actor(b) || b.AnonymousFlowID != "" || b.RecordID != string(b.UserID) || b.CorrelationID != scope.CorrelationID {
 		return webauthn.Denied{}
 	}
 	return nil
@@ -236,7 +263,8 @@ func (p *SecurityKeyAdminRemoval) Recover(ctx context.Context, w kernel.Recovery
 	if err != nil {
 		return kernel.RecoveryUnknown, err
 	}
-	if f.Contributor != securityKeyDescriptor() || f.Operation != securityKeyAdminResetOperation() || b.ActorKind != authorization.SubjectUser || string(b.ActorID) == string(b.UserID) || b.AnonymousFlowID != "" || l.EventType != "factor.reset.v1" || l.BeforeVersion == 0 || l.BeforeVersion == math.MaxUint64 || l.AfterVersion != l.BeforeVersion+1 {
+	operation, event := p.state.parent()
+	if f.Contributor != securityKeyDescriptor() || f.Operation != operation || b.ActorKind != authorization.SubjectUser || !p.state.actor(b) || b.AnonymousFlowID != "" || l.EventType != event || l.BeforeVersion == 0 || l.BeforeVersion == math.MaxUint64 || l.AfterVersion != l.BeforeVersion+1 {
 		return kernel.RecoveryUnknown, webauthn.Denied{}
 	}
 	rows, err := w.Query(ctx, `SELECT 1 FROM webauthn.effects WHERE command_id=$1`, string(b.CommandID))
@@ -261,4 +289,97 @@ func (SecurityKeyAdminRemoval) Format(s fmt.State, _ rune) {
 // MarshalJSON prevents accidental export of provisional invocation state.
 func (SecurityKeyAdminRemoval) MarshalJSON() ([]byte, error) {
 	return nil, webauthn.Invalid{Field: "security_key_admin_removal"}
+}
+
+// SecurityKeySelfRemovalRequest names the account holder's own security-key
+// protocol credential that its factor management removes. Context is the
+// removal command, whose actor is the user itself. It is not proof or
+// authority to remove; the MFA parent owns those.
+type SecurityKeySelfRemovalRequest struct {
+	Context      webauthn.CeremonyContext
+	RPID         string
+	CredentialID []byte
+}
+
+// Format hides correlated scope and credential identifiers.
+func (SecurityKeySelfRemovalRequest) Format(s fmt.State, _ rune) {
+	_, _ = s.Write([]byte("webauthnpostgres.SecurityKeySelfRemovalRequest(redacted)"))
+}
+
+// MarshalJSON prevents accidental export of the credential identity.
+func (SecurityKeySelfRemovalRequest) MarshalJSON() ([]byte, error) {
+	return nil, webauthn.Invalid{Field: "security_key_self_removal"}
+}
+
+// MarshalText prevents accidental text export of the credential identity.
+func (SecurityKeySelfRemovalRequest) MarshalText() ([]byte, error) {
+	return nil, webauthn.Invalid{Field: "security_key_self_removal"}
+}
+
+// SecurityKeySelfRemoval is the account holder's own removal: the same
+// serial-use participant as SecurityKeyAdminRemoval, with the same terminal
+// successor and protocol effect, in the exact identity.mfa.factor-update
+// security-key removal parent whose actor is the user and whose
+// factor-authority lifecycle is factor.removed.v1. Every returned error must
+// abort the parent's complete Work. Copies share invocation state.
+type SecurityKeySelfRemoval struct{ removal SecurityKeyAdminRemoval }
+
+// SecurityKeySelfRemoval admits one bounded immutable request without IO. The
+// actor must be the target user; there is no anonymous flow.
+func (s *Store) SecurityKeySelfRemoval(input SecurityKeySelfRemovalRequest) (*SecurityKeySelfRemoval, error) {
+	c := input.Context
+	if _, err := identity.ParseCommandID(string(c.CommandID)); !s.usable() || err != nil || c.TenantID == "" || c.UserID == "" || string(c.ActorID) != string(c.UserID) || c.AnonymousFlowID != "" || c.CorrelationID == "" ||
+		input.RPID == "" || len(input.RPID) > 253 || strings.TrimSpace(input.RPID) != input.RPID || len(input.CredentialID) == 0 || len(input.CredentialID) > 1024 {
+		return nil, webauthn.Invalid{Field: "security_key_self_removal"}
+	}
+	request := SecurityKeyAdminRemovalRequest{Context: c, RPID: input.RPID, CredentialID: bytes.Clone(input.CredentialID)}
+	return &SecurityKeySelfRemoval{removal: SecurityKeyAdminRemoval{state: &securityKeyAdminRemovalState{self: true, store: s, request: request}}}, nil
+}
+
+// Validate checks the exact self-removal parent without IO.
+func (p *SecurityKeySelfRemoval) Validate(c identity.Command, plan kernel.CommandPlan) error {
+	if p == nil {
+		return webauthn.Invalid{Field: "security_key_self_removal"}
+	}
+	return p.removal.Validate(c, plan)
+}
+
+// Apply locks the user's exact live credential and replaces its record with
+// a terminal successor without a public key, as SecurityKeyAdminRemoval does.
+func (p *SecurityKeySelfRemoval) Apply(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, c identity.Command) error {
+	if p == nil {
+		return webauthn.Invalid{Field: "security_key_self_removal"}
+	}
+	return p.removal.Apply(ctx, w, owner, c)
+}
+
+// Check repeats the terminal successor and its effect in the final precommit.
+func (p *SecurityKeySelfRemoval) Check(ctx context.Context, w kernel.Work, owner kernel.FeatureExecutionContributor, c identity.Command) error {
+	if p == nil {
+		return webauthn.Invalid{Field: "security_key_self_removal"}
+	}
+	return p.removal.Check(ctx, w, owner, c)
+}
+
+// Recover reports only the original command's retained protocol effect.
+func (p *SecurityKeySelfRemoval) Recover(ctx context.Context, w kernel.RecoveryWork, owner kernel.FeatureExecutionContributor) (kernel.RecoveryStatus, error) {
+	if p == nil {
+		return kernel.RecoveryUnknown, webauthn.Invalid{Field: "security_key_self_removal_recovery"}
+	}
+	return p.removal.Recover(ctx, w, owner)
+}
+
+// Format hides original input and invocation state.
+func (SecurityKeySelfRemoval) Format(s fmt.State, _ rune) {
+	_, _ = s.Write([]byte("webauthnpostgres.SecurityKeySelfRemoval(redacted)"))
+}
+
+// MarshalJSON prevents accidental export of provisional invocation state.
+func (SecurityKeySelfRemoval) MarshalJSON() ([]byte, error) {
+	return nil, webauthn.Invalid{Field: "security_key_self_removal"}
+}
+
+// MarshalText prevents accidental text export of provisional invocation state.
+func (SecurityKeySelfRemoval) MarshalText() ([]byte, error) {
+	return nil, webauthn.Invalid{Field: "security_key_self_removal"}
 }
